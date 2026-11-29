@@ -242,6 +242,31 @@ describe('openai provider adapter', () => {
     }
   )
 
+  test.each(['gpt-6-astra', 'gpt-6-astra-2026-05-01', 'gpt-6-sol'])(
+    'preserves automatic token limits for %s through compatibility retries',
+    async (model) => {
+      const httpClient = {
+        post: jest
+          .fn()
+          .mockRejectedValue(makeUnsupportedParameterError('response_format')),
+      }
+      await expect(
+        callOpenAi({
+          httpClient,
+          apiKey: 'test-key',
+          model,
+          prompt: 'Return JSON.',
+          profile: {maxOutputTokens: 0, requestTimeoutMs: 5000},
+        })
+      ).rejects.toBeDefined()
+      expect(httpClient.post.mock.calls.length).toBeGreaterThan(1)
+      for (const [, payload] of httpClient.post.mock.calls) {
+        expect(payload).not.toHaveProperty('max_tokens')
+        expect(payload).not.toHaveProperty('max_completion_tokens')
+      }
+    }
+  )
+
   test('keeps Astra output bounded through compatibility retries', async () => {
     const httpClient = {
       post: jest

@@ -112,6 +112,7 @@ import {
   solveValidationSessionWithAi,
 } from '../screens/validation/ai/solver-orchestrator'
 import {appendValidationAiCostLedgerEntry} from '../screens/validation/ai-cost-tracker'
+import {getAiRunOutcome} from '../screens/validation/ai-run-outcome'
 import {
   buildAiProviderDailyBudgetErrorMessage,
   getAiProviderDailyBudgetStatus,
@@ -399,65 +400,17 @@ function buildModelFallbackNotice({modelFallback, t}) {
   }
 }
 
-function buildShortSessionFallbackNotice({
-  sessionType = null,
-  result = null,
-  t,
-}) {
-  if (!result || sessionType !== 'short') {
-    return null
-  }
-
-  const results = Array.isArray(result.results) ? result.results : []
-  if (!results.length) {
-    return null
-  }
-  const fallbackResults = results.filter((item) =>
-    Boolean(item?.forcedDecisionPolicy === 'random' || item?.error)
-  )
-  const safeSubmitGuardCount = results.filter(
-    (item) => item?.forcedDecisionReason === 'safe_submit_guard'
-  ).length
-  const providerErrorCount = results.filter((item) => {
-    const error = String(item?.error || '').toLowerCase()
-    return (
-      item?.forcedDecisionReason === 'provider_error' ||
-      error.includes('request failed') ||
-      error.includes('timeout') ||
-      error.includes('deadline_exceeded')
-    )
-  }).length
-  const tokenizedResultCount = results.filter((item) => {
-    const usage = item?.tokenUsage || {}
-    return (
-      Number(usage.promptTokens) > 0 ||
-      Number(usage.completionTokens) > 0 ||
-      Number(usage.totalTokens) > 0
-    )
-  }).length
-
-  if (!fallbackResults.length && tokenizedResultCount > 0) {
-    return null
-  }
-
+function buildAiRunFailureNotice({outcome, t}) {
+  if (outcome.status === 'completed') return null
   return {
-    title: t('Short-session AI degraded'),
+    title:
+      outcome.status === 'failed'
+        ? t('AI requests failed')
+        : t('AI run completed with problems'),
     description: t(
-      '{{fallbacks}}/{{total}} short flips used fallback answers; {{safeGuards}} hit the safe-submit guard; {{providerErrors}} had provider errors. Short answers were still submitted.',
-      {
-        fallbacks: fallbackResults.length,
-        total: Math.max(results.length, result.summary?.totalFlips || 0),
-        safeGuards: safeSubmitGuardCount,
-        providerErrors: providerErrorCount,
-      }
+      '{{errors}}/{{total}} flip requests failed; {{randomFallbacks}} answers came from random fallback. Check the error details before relying on these answers.',
+      outcome
     ),
-    stats: {
-      fallbacks: fallbackResults.length,
-      total: Math.max(results.length, result.summary?.totalFlips || 0),
-      safeSubmitGuardCount,
-      providerErrorCount,
-      tokenizedResultCount,
-    },
   }
 }
 
@@ -2671,34 +2624,33 @@ function ValidationSession({
         send('REFETCH_FLIPS')
       }
 
-      notifyAi(
-        t('AI helper completed'),
-        t(
-          '{{answers}} answers applied in {{session}} session ({{provider}} {{model}})',
-          {
-            answers: result.answers.length,
-            session: sessionType,
-            provider: result.provider,
-            model: result.model,
-          }
-        )
-      )
-
-      const shortSessionFallbackNotice = buildShortSessionFallbackNotice({
-        sessionType,
-        result,
-        t,
-      })
-      if (shortSessionFallbackNotice) {
-        global.logger.warn('AI short-session degraded', {
+      const outcome = getAiRunOutcome(result)
+      const failureNotice = buildAiRunFailureNotice({outcome, t})
+      if (failureNotice) {
+        global.logger.warn('AI run has failed requests or fallback answers', {
           provider: result.provider,
           model: result.model,
-          ...shortSessionFallbackNotice.stats,
+          sessionType,
+          ...outcome,
         })
+        setAiProgress(failureNotice.description)
         notifyAi(
-          shortSessionFallbackNotice.title,
-          shortSessionFallbackNotice.description,
-          'warning'
+          failureNotice.title,
+          failureNotice.description,
+          outcome.status === 'failed' ? 'error' : 'warning'
+        )
+      } else {
+        notifyAi(
+          t('AI helper completed'),
+          t(
+            '{{answers}} answers applied in {{session}} session ({{provider}} {{model}})',
+            {
+              answers: result.answers.length,
+              session: sessionType,
+              provider: result.provider,
+              model: result.model,
+            }
+          )
         )
       }
 
@@ -2754,7 +2706,8 @@ function ValidationSession({
       }
 
       setAiLastRun({
-        status: 'completed',
+        status: outcome.status,
+        error: failureNotice?.description || null,
         sessionType,
         provider: result.provider,
         model: result.model,
@@ -5434,8 +5387,11 @@ function AiTelemetryPanel({
             </Text>
           )}
 
-          {telemetry.status === 'failed' && (
-            <Text fontSize="xs" color="red.300">
+          {['failed', 'degraded'].includes(telemetry.status) && (
+            <Text
+              fontSize="xs"
+              color={telemetry.status === 'failed' ? 'red.300' : 'orange.300'}
+            >
               {telemetry.error || 'AI run failed'}
             </Text>
           )}

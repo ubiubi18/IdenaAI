@@ -529,7 +529,8 @@ function buildOpenAiPayloadVariants({
   ].map((payload) =>
     normalizeModelPayload(
       applyProviderExtraBody(
-        /^gpt-6-astra(?:-|$)/u.test(model)
+        /^gpt-6-astra(?:-|$)/u.test(model) &&
+          Number(profile.maxOutputTokens) > 0
           ? {...payload, max_completion_tokens: profile.maxOutputTokens}
           : payload,
         providerConfig
