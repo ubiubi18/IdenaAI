@@ -4,6 +4,7 @@ import PostComponent from "./components/PostComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import LdsSpinnerComponent from "./components/LdsSpinnerComponent";
 import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
+import { createPostDisplayResolverFromRefs } from './logic/postDisplay';
 
 type PostOutletProps = {
     latestPosts: string[],
@@ -82,6 +83,7 @@ function PostOutlet() {
     const spotlightDiscussionPostId = location.state?.spotlightDiscussionPostId;
 
     const post = postsRef.current[postId!];
+    const removed = !!post && createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef)(postId!) === 'removed';
 
     const postUnavailable = noMorePastBlocks ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post couldn't be found.</p> : <>
         <LdsSpinnerComponent />
@@ -90,7 +92,7 @@ function PostOutlet() {
 
     return (<>
         <PageHeaderComponent title="Post" onBack={handleGoBack} />
-        {post ? <PostComponent
+        {removed ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post isn't available.</p> : post ? <PostComponent
             uniqueKey={postId!}
             postId={postId!}
             postsRef={postsRef}

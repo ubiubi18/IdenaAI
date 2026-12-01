@@ -4,6 +4,7 @@ import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaA
 import PostComponent from './components/PostComponent';
 import { getSpotlightPostDetails } from './logic/utils';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from './logic/postDisplay';
 
 type ProfileRepliesProps = {
     postsRef: React.RefObject<Record<string, Post>>,
@@ -69,10 +70,12 @@ function ProfileReplies() {
         profileActivity,
     } = useOutletContext() as ProfileRepliesProps;
 
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+
     const { key: locationKey } = useLocation();
 
     const { visibleItems: visibleReplyPostIds, hasMore, sentinelRef } = useInfiniteScroll(
-        profileActivity.replies,
+        profileActivity.replies.filter((postId) => isSpotlightShown(resolveDisplay, postsRef.current[postId], postsRef)),
         locationKey,
     );
 

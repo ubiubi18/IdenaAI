@@ -5,13 +5,16 @@ import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaA
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { DesktopBootstrap } from './logic/desktopBootstrap';
 import SortPostsByComponent from './components/SortPostsByComponent';
-import ObjectUrlImageComponent from './components/ObjectUrlImageComponent';
+import MediaComponent from './components/MediaComponent';
 import type { SocialContractOption } from './logic/socialContracts';
 import { isRenderableTopLevelPost } from './logic/feedVisibility';
 import PageHeaderComponent from './components/PageHeaderComponent';
 import ComposerToolbarComponent from './components/ComposerToolbarComponent';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
 import { getDisplayTopic, getTopicChannelId, getTopicFromChannelId, isValidTopicName } from './logic/topics';
+import { createPostDisplayResolverFromRefs } from './logic/postDisplay';
+import OwnBanNoticeComponent from './components/OwnBanNoticeComponent';
+import { useAppContext } from './AppContext';
 
 type LatestPostsProps = {
     currentBlockCaptured: number,
@@ -83,6 +86,7 @@ function HoverInfo({ label, widthClass = 'w-72' }: { label: string, widthClass?:
 }
 
 function LatestPosts() {
+    const { postersAddress } = useAppContext();
     const location = useLocation();
     const navigate = useNavigate();
     const { topic: topicParam } = useParams();
@@ -99,9 +103,9 @@ function LatestPosts() {
         latestPosts,
         latestActivity,
         postsRef,
-        postersRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
+        postersRef,
         discussPrefix,
         SET_NEW_POSTS_ADDED_DELAY,
         inputPostDisabled,
@@ -161,12 +165,13 @@ function LatestPosts() {
 
     const sortPostsBy = browserStateHistoryRef.current[locationKey].sortPostsBy;
     const sortedPostIds = sortPostsBy === 'latest-posts' ? latestPosts : latestActivity;
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
     const mainPostMediaAttachment = postMediaAttachmentsRef.current[`post-${composerLocation}`];
     const mainFeeTooltipText = mainComposerCostEstimate
-        ? `Current conservative max-fee cap from your own node RPC: about ${mainComposerCostEstimate.totalMaxFeeDna} iDNA. Breakdown: contract call ${mainComposerCostEstimate.contractCallMaxFeeDna} iDNA${mainComposerCostEstimate.imageStoredToIpfs ? `, image storage ${mainComposerCostEstimate.imageStoreMaxFeeDna} iDNA` : ''}${mainComposerCostEstimate.textStoredToIpfs ? `, long-text storage ${mainComposerCostEstimate.textStoreMaxFeeDna} iDNA` : ''}. The actual charged fee can be lower.`
-        : 'Start typing or attach an image to request a conservative max-fee estimate from your own node RPC.';
+        ? `Current conservative max-fee cap from your own node RPC: about ${mainComposerCostEstimate.totalMaxFeeDna} iDNA. Breakdown: contract call ${mainComposerCostEstimate.contractCallMaxFeeDna} iDNA${mainComposerCostEstimate.imageStoredToIpfs ? `, media storage ${mainComposerCostEstimate.imageStoreMaxFeeDna} iDNA` : ''}${mainComposerCostEstimate.textStoredToIpfs ? `, long-text storage ${mainComposerCostEstimate.textStoreMaxFeeDna} iDNA` : ''}. The actual charged fee can be lower.`
+        : 'Start typing or attach media to request a conservative max-fee estimate from your own node RPC.';
     const renderablePostIds = sortedPostIds.filter((postId) =>
-        isRenderableTopLevelPost(postsRef.current[postId]) &&
+        isRenderableTopLevelPost(postsRef.current[postId]) && resolveDisplay(postId) !== 'removed' &&
         (!topic || (topicValid && getTopicFromChannelId(postsRef.current[postId]?.channelId ?? '') === topic))
     );
     const visiblePostIds = proposalMode
@@ -316,6 +321,7 @@ function LatestPosts() {
                     )}
                 </div>
             )}
+            <OwnBanNoticeComponent postersAddress={postersAddress} className="mx-4" />
             <textarea
                 key={composerLocation}
                 id={`post-input-${composerLocation}`}
@@ -327,16 +333,16 @@ function LatestPosts() {
                 onChange={(event) => setMainDraftText(event.target.value)}
             />
             {mainPostMediaAttachment && <div className="mx-4 my-1">
-                <ObjectUrlImageComponent className="max-h-[640px] w-auto max-w-full rounded-sm" file={mainPostMediaAttachment.file} />
+                <MediaComponent className="max-h-[640px] w-auto max-w-full rounded-sm" file={mainPostMediaAttachment.file} />
             </div>}
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-muted">
                 <p>
-                    <strong>Image limit:</strong> {(MAX_POST_MEDIA_BYTES_RPC / (1024 * 1024)).toFixed(0)} MB
-                    <HoverInfo label="Supported formats: PNG, JPEG, GIF, WebP, AVIF, APNG, SVG. The current embedded RPC limit is 1 MB. In desktop RPC mode the file is stored through your own node IPFS path first and then referenced on-chain by CID." />
+                    <strong>Media limit:</strong> {Math.round(MAX_POST_MEDIA_BYTES_RPC / 1000)} KB
+                    <HoverInfo label="Images, video and sound are prepared before upload. The desktop RPC bridge accepts media up to 900 KB after preparation and stores it through your own node IPFS path before referencing the CID on-chain." />
                 </p>
                 <p>
                     <strong>Posting model:</strong> RPC + on-chain reference
-                    <HoverInfo label="When enabled in the RPC posting dialog, text and local images add dna_storeToIpfs transactions before the contract call. Existing IPFS images are referenced directly." />
+                    <HoverInfo label="When enabled in the RPC posting dialog, text and local media add dna_storeToIpfs transactions before the contract call. Existing IPFS media is referenced directly." />
                 </p>
                 <p className={activeSocialContract.legacy ? 'text-amber-700' : ''}>
                     <strong>Contract:</strong> {activeSocialContract.shortLabel}

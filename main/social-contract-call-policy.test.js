@@ -57,6 +57,32 @@ function makeMessageCall(ciphertextCount) {
 }
 
 describe('social contract-call policy', () => {
+  it('accepts audio/webm from the v15 media composer', () => {
+    const call = makeCall({
+      argument: {
+        message: '',
+        media: [Buffer.from('webm test media').toString('base64')],
+        mediaType: ['audio/webm'],
+      },
+    })
+    expect(validateSocialContractCall(call)).toBeNull()
+    expect(
+      validateSocialContractCall({
+        ...call,
+        args: [
+          {
+            format: 'string',
+            index: 0,
+            value: JSON.stringify({
+              ...JSON.parse(call.args[0].value),
+              mediaType: ['text/html'],
+            }),
+          },
+        ],
+      })
+    ).toBe('invalid_social_contract_call')
+  })
+
   it('accepts only the pinned contract and expected method payloads', () => {
     expect(validateSocialContractCall(makeCall())).toBeNull()
     expect(

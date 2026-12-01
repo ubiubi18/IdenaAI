@@ -7,11 +7,11 @@
 
 buildNpmPackage {
   pname = "idena-social-ui";
-  version = "14.7.3";
+  version = "15.1.1";
   inherit src;
 
   nodejs = nodejs_24;
-  npmDepsHash = "sha256-ge9iBBY8PQArIHo9LGx+t7DC0XoCefidzsOSt/qf5ys=";
+  npmDepsHash = "sha256-DMiDuQC1SoJLCn9TDVj2aXTfckx6yfS2TVu/6CZDU2E=";
   npmBuildScript = "build";
 
   env = {

@@ -56,12 +56,16 @@ const {
 } = require('./destructive-node-confirmation')
 const {
   SOCIAL_PROFILE_CONTRACT_ADDRESS,
+  SOCIAL_MODERATION_CONTRACT_ADDRESS,
   SOCIAL_PROFILE_PICTURE_MAX_RESPONSE_BYTES,
+  parseContractArgument,
   socialContractCallRequiresConfirmation,
   validateSocialContractCall,
   validateSocialProfileCall,
   validateSocialProfilePictureCid,
   validateSocialProfileReadMap,
+  validateSocialModerationCall,
+  validateSocialModerationReadMap,
 } = require('./social-contract-call-policy')
 
 applyPrivateFileCreationMask()
@@ -539,7 +543,9 @@ function validateSocialRpcRequest(payload = {}) {
         : 'invalid_rpc_params'
 
     case 'contract_readMap':
-      return validateSocialProfileReadMap(params)
+      return params[0] === SOCIAL_MODERATION_CONTRACT_ADDRESS
+        ? validateSocialModerationReadMap(params)
+        : validateSocialProfileReadMap(params)
 
     case 'contract_estimateCall':
       return params.length === 1 && params[0]?.method === 'sendMessage'
@@ -548,9 +554,13 @@ function validateSocialRpcRequest(payload = {}) {
 
     case 'contract_call':
       if (params.length !== 1) return 'invalid_rpc_params'
-      return params[0]?.contract === SOCIAL_PROFILE_CONTRACT_ADDRESS
-        ? validateSocialProfileCall(params[0])
-        : validateSocialContractCall(params[0])
+      if (params[0]?.contract === SOCIAL_PROFILE_CONTRACT_ADDRESS) {
+        return validateSocialProfileCall(params[0])
+      }
+      if (params[0]?.contract === SOCIAL_MODERATION_CONTRACT_ADDRESS) {
+        return validateSocialModerationCall(params[0])
+      }
+      return validateSocialContractCall(params[0])
 
     default:
       return 'unsupported_rpc_method'
@@ -753,31 +763,73 @@ async function performSocialRpc(payload = {}) {
       call.contract === SOCIAL_PROFILE_CONTRACT_ADDRESS
         ? profileActions[call.method]
         : null
+    const moderationAction =
+      call.contract === SOCIAL_MODERATION_CONTRACT_ADDRESS
+    const moderationLabels = {
+      ban: 'Ban account',
+      unban: 'Unban account',
+      banTransaction: 'Hide post',
+      unbanTransaction: 'Restore post',
+      banTransactions: 'Hide posts',
+      report: 'Report account',
+      reportTransaction: 'Report post',
+      vouch: 'Vouch for moderator',
+      withdrawVouch: 'Withdraw vouch',
+      revokeVouches: 'Revoke vouches',
+    }
+    let title = 'Confirm idena.social tip'
+    let message = `Send an idena.social tip of ${call.amount} IDNA?`
+    let detail =
+      'This transfers real mainnet IDNA through the pinned idena.social contract.'
+    let actionLabel = 'Send tip'
+    let cancelledMessage = 'social_tip_cancelled'
+
+    if (profileAction) {
+      const [profileLabel, profileMessage] = profileAction
+      title = 'Confirm profile change'
+      message = profileMessage
+      detail = `This writes to the public mainnet profile contract. The node can charge up to ${call.maxFee} IDNA in fees.`
+      actionLabel = profileLabel
+      cancelledMessage = 'social_profile_cancelled'
+    } else if (moderationAction) {
+      const argument = parseContractArgument(call)
+      const target = Array.isArray(argument.hashes)
+        ? `${
+            argument.hashes.length
+          } transaction hashes:\n${argument.hashes.join('\n')}`
+        : `Target: ${argument.address || argument.hash}`
+      const publicReason = argument.reason?.replace(
+        /\p{Cc}|[\u202a-\u202e\u2066-\u2069]/gu,
+        ' '
+      )
+      title = 'Confirm moderation transaction'
+      actionLabel = moderationLabels[call.method]
+      message = `${actionLabel} on Idena mainnet?`
+      detail = target
+      if (call.method === 'ban') {
+        const duration =
+          argument.epochs === 0 ? 'permanent' : `${argument.epochs} epoch(s)`
+        detail += `\nDuration: ${duration}`
+      }
+      if (publicReason !== undefined) {
+        detail += `\nPublic reason: ${publicReason || '(none)'}`
+      }
+      detail += `\nMaximum fee: ${call.maxFee} IDNA. Only the gas used is charged.`
+      cancelledMessage = 'social_moderation_cancelled'
+    }
     const confirmation = await dialog.showMessageBox(mainWindow, {
       type: 'question',
-      title: profileAction
-        ? 'Confirm profile change'
-        : 'Confirm idena.social tip',
-      message: profileAction
-        ? profileAction[1]
-        : `Send an idena.social tip of ${call.amount} IDNA?`,
-      detail: profileAction
-        ? `This writes to the public mainnet profile contract. The node can charge up to ${call.maxFee} IDNA in fees.`
-        : 'This transfers real mainnet IDNA through the pinned idena.social contract.',
-      buttons: ['Cancel', profileAction ? profileAction[0] : 'Send tip'],
+      title,
+      message,
+      detail,
+      buttons: ['Cancel', actionLabel],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
     })
 
     if (!confirmation || confirmation.response !== 1) {
-      return {
-        error: {
-          message: profileAction
-            ? 'social_profile_cancelled'
-            : 'social_tip_cancelled',
-        },
-      }
+      return {error: {message: cancelledMessage}}
     }
   }
 

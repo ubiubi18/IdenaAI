@@ -4,6 +4,7 @@ import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaA
 import PostComponent from './components/PostComponent';
 import { getSpotlightPostDetails } from './logic/utils';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from './logic/postDisplay';
 
 type ProfileLikesProps = {
     postsRef: React.RefObject<Record<string, Post>>,
@@ -69,10 +70,12 @@ function ProfileLikes() {
         profileActivity,
     } = useOutletContext() as ProfileLikesProps;
 
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+
     const { key: locationKey } = useLocation();
 
     const { visibleItems: visibleLikePostIds, hasMore, sentinelRef } = useInfiniteScroll(
-        profileActivity.likes,
+        profileActivity.likes.filter((postId) => isSpotlightShown(resolveDisplay, postsRef.current[postsRef.current[postId]?.replyToPostId], postsRef)),
         locationKey,
     );
 

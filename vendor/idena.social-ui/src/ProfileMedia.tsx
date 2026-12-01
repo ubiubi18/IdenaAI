@@ -4,6 +4,7 @@ import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaA
 import PostComponent from './components/PostComponent';
 import { getSpotlightPostDetails } from './logic/utils';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from './logic/postDisplay';
 
 type ProfileMediaProps = {
     postsRef: React.RefObject<Record<string, Post>>,
@@ -69,10 +70,12 @@ function ProfileMedia() {
         profileActivity,
     } = useOutletContext() as ProfileMediaProps;
 
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+
     const { key: locationKey } = useLocation();
 
     const { visibleItems: visibleMediaPostIds, hasMore, sentinelRef } = useInfiniteScroll(
-        profileActivity.media,
+        profileActivity.media.filter((postId) => resolveDisplay(postId) === 'visible' && isSpotlightShown(resolveDisplay, postsRef.current[postId], postsRef)),
         locationKey,
     );
 

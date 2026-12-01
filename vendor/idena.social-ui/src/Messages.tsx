@@ -3,13 +3,14 @@ import { useLocation, useOutletContext } from "react-router";
 import { type Message, type Poster } from "./logic/asyncUtils";
 import { type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
 import ConversationComponent from "./components/ConversationComponent";
-import ObjectUrlImageComponent from "./components/ObjectUrlImageComponent";
 import { isValidAddress } from "./logic/utils";
 import { resolveMessagingRecipient } from "./logic/messageRecipients";
 import { isDirectDeliveryAuthor, parseDirectDelivery } from "./logic/directDelivery";
+import MediaComponent from "./components/MediaComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import ComposerToolbarComponent from "./components/ComposerToolbarComponent";
 import { CloseIcon, UserPlusIcon } from "./components/icons";
+import { getMediaKind } from "./logic/media";
 import { useInfiniteScroll } from "./logic/useInfiniteScroll";
 
 type MessagesProps = {
@@ -303,11 +304,11 @@ function Messages() {
                 placeholder="Start a new message"
                 disabled={inputPostDisabled || submitting || messageSettingsInvalid}
             />
-            {mainPostMediaAttachment && <div className="relative w-fit">
-                <ObjectUrlImageComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
-                <button type="button" aria-label="Remove image" title="Remove image" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
+            {mainPostMediaAttachment && <div className="relative w-fit max-w-full">
+                <MediaComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
+                {getMediaKind(mainPostMediaAttachment.file.type) !== 'audio' && <button type="button" aria-label="Remove media" title="Remove media" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
                     <CloseIcon className="size-[18px]" />
-                </button>
+                </button>}
             </div>}
             <ComposerToolbarComponent
                 hasAttachment={!!mainPostMediaAttachment}

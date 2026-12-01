@@ -4,6 +4,8 @@ type DesktopNavigationProps = {
     messagesReady: boolean;
     unreadPostActivities?: number;
     unreadMessages?: number;
+    showModeration?: boolean;
+    newReportGroups?: number;
 };
 
 const navigationItems = [
@@ -21,17 +23,20 @@ const routeIsActive = (pathname: string, path: string) => (
             : pathname === path || pathname.startsWith(`${path}/`)
 );
 
-function DesktopNavigation({ messagesReady, unreadPostActivities = 0, unreadMessages = 0 }: DesktopNavigationProps) {
+function DesktopNavigation({ messagesReady, unreadPostActivities = 0, unreadMessages = 0, showModeration = false, newReportGroups = 0 }: DesktopNavigationProps) {
     const { pathname } = useLocation();
+    const items = showModeration
+        ? [...navigationItems.slice(0, -1), { label: 'Moderation', path: '/moderation' }, navigationItems[navigationItems.length - 1]]
+        : navigationItems;
 
     return (
         <nav
             aria-label="idena.social sections"
             className="mb-3 flex min-h-11 items-stretch gap-1 border-b border-line"
         >
-            {navigationItems.map(({ label, path }) => {
+            {items.map(({ label, path }) => {
                 const active = routeIsActive(pathname, path);
-                const badgeCount = path === '/postactivity' ? unreadPostActivities : path === '/messages' ? unreadMessages : 0;
+                const badgeCount = path === '/postactivity' ? unreadPostActivities : path === '/messages' ? unreadMessages : path === '/moderation' ? newReportGroups : 0;
 
                 return (
                     <Link
