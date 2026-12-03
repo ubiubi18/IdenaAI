@@ -17,7 +17,7 @@ buildNpmPackage rec {
   inherit src;
 
   nodejs = nodejs_24;
-  npmDepsHash = "sha256-hPogupKgY5TTED4lmGGEjTJMHUT8fxBWOBntKRRYJn0=";
+  npmDepsHash = "sha256-UF+ueXpHLVxDBYO2wWTuxcRs1rx0lYVmmjspgSwMSjU=";
   npmFlags = [
     "--ignore-scripts"
     "--legacy-peer-deps"
