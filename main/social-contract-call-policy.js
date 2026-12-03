@@ -29,6 +29,8 @@ const SOCIAL_MODERATION_MAX_ARGUMENT_BYTES = 16 * 1024
 const SOCIAL_MODERATION_MAX_REASON_BYTES = 280
 const SOCIAL_MAX_ARGUMENT_BYTES = 1024 * 1024
 const SOCIAL_MAX_TEXT_BYTES = 256 * 1024
+const SOCIAL_MAX_MEDIA_ITEMS = 5
+const SOCIAL_MAX_MEDIA_BYTES = 900_000
 const SOCIAL_MAX_CIPHERTEXT_BYTES = SOCIAL_MAX_TEXT_BYTES + 256
 const SOCIAL_ALLOWED_MEDIA_TYPES = new Set([
   'image/apng',
@@ -80,6 +82,75 @@ function isBoundedBase64(value, maxBytes) {
     value.length % 4 === 0 &&
     /^[A-Za-z0-9+/]*={0,2}$/u.test(value)
   )
+}
+
+function isSocialMediaReference(value) {
+  return (
+    (typeof value === 'string' &&
+      /^ipfs:\/\/(?:b[a-z2-7]{20,119}|Qm[1-9A-HJ-NP-Za-km-z]{44})$/u.test(
+        value
+      )) ||
+    isBoundedBase64(value, SOCIAL_MAX_MEDIA_BYTES)
+  )
+}
+
+function validateSocialCidRequest(params) {
+  return Array.isArray(params) &&
+    params.length === 1 &&
+    typeof params[0] === 'string' &&
+    /^0x(?:[0-9a-fA-F]{2})+$/u.test(params[0]) &&
+    (params[0].length - 2) / 2 <= SOCIAL_MAX_MEDIA_BYTES
+    ? null
+    : 'invalid_rpc_params'
+}
+
+function validateSocialStoreEstimateRequest(params) {
+  if (
+    !Array.isArray(params) ||
+    params.length !== 1 ||
+    !isPlainObject(params[0]) ||
+    !hasExactKeys(params[0], ['type', 'from', 'payload']) ||
+    params[0].type !== 21 ||
+    !/^0x[0-9a-fA-F]{40}$/u.test(String(params[0].from || '')) ||
+    typeof params[0].payload !== 'string' ||
+    !/^0x(?:[0-9a-fA-F]{2})+$/u.test(params[0].payload) ||
+    params[0].payload.length > 256
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  const bytes = Buffer.from(params[0].payload.slice(2), 'hex')
+  const cidLength = bytes[1]
+  if (
+    bytes[0] !== 0x0a ||
+    cidLength !== 36 ||
+    bytes.length < 2 + cidLength + 2 ||
+    bytes[2] !== 0x01 ||
+    ![0x55, 0x70].includes(bytes[3]) ||
+    bytes[4] !== 0x12 ||
+    bytes[5] !== 0x20 ||
+    bytes[2 + cidLength] !== 0x10
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  let size = 0
+  let index = 3 + cidLength
+  let shift = 0
+  while (index < bytes.length && shift <= 14) {
+    const byte = bytes[index]
+    index += 1
+    size += (byte % 128) * 2 ** shift
+    if (byte < 128) {
+      return index === bytes.length &&
+        size >= 1 &&
+        size <= SOCIAL_MAX_MEDIA_BYTES
+        ? null
+        : 'invalid_rpc_params'
+    }
+    shift += 7
+  }
+  return 'invalid_rpc_params'
 }
 
 function decimalToAtoms(value) {
@@ -391,11 +462,9 @@ function validateMethodArgument(method, argument, amountAtoms) {
       isOptionalBoundedString(argument.channelId, 256) &&
       Array.isArray(media) &&
       Array.isArray(mediaType) &&
-      media.length <= 1 &&
+      media.length <= SOCIAL_MAX_MEDIA_ITEMS &&
       media.length === mediaType.length &&
-      media.every((value) =>
-        isBoundedBase64(value, SOCIAL_MAX_ARGUMENT_BYTES)
-      ) &&
+      media.every(isSocialMediaReference) &&
       mediaType.every((value) => SOCIAL_ALLOWED_MEDIA_TYPES.has(value)) &&
       (argument.message.length > 0 || media.length > 0)
       ? null
@@ -468,6 +537,22 @@ function validateSocialContractCall(call) {
   return validateMethodArgument(call.method, argument, amountAtoms)
 }
 
+function validateSocialContractEstimate(call) {
+  if (
+    !isPlainObject(call) ||
+    !hasOnlyKeys(
+      call,
+      new Set(['from', 'contract', 'method', 'amount', 'args', 'maxFee'])
+    )
+  ) {
+    return 'invalid_social_contract_call'
+  }
+  return validateSocialContractCall({
+    ...call,
+    maxFee: call.maxFee === undefined ? '0.1' : call.maxFee,
+  })
+}
+
 function socialContractCallRequiresConfirmation(call) {
   return Boolean(
     call &&
@@ -488,6 +573,9 @@ module.exports = {
   parseContractArgument,
   socialContractCallRequiresConfirmation,
   validateSocialContractCall,
+  validateSocialContractEstimate,
+  validateSocialCidRequest,
+  validateSocialStoreEstimateRequest,
   validateSocialProfileCall,
   validateSocialProfilePictureCid,
   validateSocialProfileReadMap,

@@ -6,6 +6,7 @@ const SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES = 256 * 1024
 const SOCIAL_CRYPTO_MAX_CIPHERTEXT_BYTES =
   SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES + 256
 const SOCIAL_CRYPTO_MAX_CIPHERTEXTS = 16
+const SOCIAL_MAX_MEDIA_BYTES = 900_000
 const SOCIAL_CONTRACT_METHODS = new Set(['makePost', 'sendMessage', 'sendTip'])
 const SOCIAL_PROFILE_METHODS = new Set(['claimName', 'dropName', 'setProfile'])
 export const SOCIAL_MODERATION_CONTRACT_ADDRESS =
@@ -53,6 +54,7 @@ export const SOCIAL_IMAGE_FORMATS = [
 const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'bcn_block',
   'bcn_blockAt',
+  'bcn_estimateTx',
   'bcn_feePerGas',
   'bcn_getRawTx',
   'bcn_lastBlock',
@@ -69,6 +71,7 @@ const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'dna_identity',
   'dna_storeToIpfs',
   'ipfs_add',
+  'ipfs_cid',
   'ipfs_get',
   'ipfs_getProfilePicture',
 ])
@@ -96,6 +99,60 @@ function isShortString(value, maxLength = 512) {
   return (
     typeof value === 'string' && value.length > 0 && value.length <= maxLength
   )
+}
+
+function isBoundedHexBytes(value, maxBytes) {
+  return (
+    typeof value === 'string' &&
+    /^0x(?:[0-9a-fA-F]{2})+$/u.test(value) &&
+    (value.length - 2) / 2 <= maxBytes
+  )
+}
+
+function validateSocialStoreEstimateRequest(params) {
+  if (
+    params.length !== 1 ||
+    !isPlainObject(params[0]) ||
+    !hasExactKeys(params[0], ['type', 'from', 'payload']) ||
+    params[0].type !== 21 ||
+    !isIdenaAddress(params[0].from) ||
+    !isBoundedHexBytes(params[0].payload, 127)
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  const bytes = params[0].payload
+    .slice(2)
+    .match(/.{2}/gu)
+    .map((part) => Number.parseInt(part, 16))
+  if (
+    bytes[0] !== 0x0a ||
+    bytes[1] !== 36 ||
+    bytes.length < 40 ||
+    bytes[2] !== 0x01 ||
+    ![0x55, 0x70].includes(bytes[3]) ||
+    bytes[4] !== 0x12 ||
+    bytes[5] !== 0x20 ||
+    bytes[38] !== 0x10
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  let size = 0
+  let shift = 0
+  for (let index = 39; index < bytes.length && shift <= 14; index += 1) {
+    const byte = bytes[index]
+    size += (byte % 128) * 2 ** shift
+    if (byte < 128) {
+      return index === bytes.length - 1 &&
+        size >= 1 &&
+        size <= SOCIAL_MAX_MEDIA_BYTES
+        ? null
+        : 'invalid_rpc_params'
+    }
+    shift += 7
+  }
+  return 'invalid_rpc_params'
 }
 
 function isIdenaAddress(value) {
@@ -589,6 +646,15 @@ export function validateSocialRpcRequest(requestId, method, params) {
         ? null
         : 'invalid_rpc_params'
 
+    case 'ipfs_cid':
+      return params.length === 1 &&
+        isBoundedHexBytes(params[0], SOCIAL_MAX_MEDIA_BYTES)
+        ? null
+        : 'invalid_rpc_params'
+
+    case 'bcn_estimateTx':
+      return validateSocialStoreEstimateRequest(params)
+
     case 'dna_storeToIpfs':
       return params.length === 1 &&
         isPlainObject(params[0]) &&
@@ -620,9 +686,18 @@ export function validateSocialRpcRequest(requestId, method, params) {
 
     case 'contract_estimateCall':
       if (params.length !== 1) return 'invalid_rpc_params'
-      return params[0]?.method === 'sendMessage'
-        ? validateSocialContractCall(params[0])
-        : 'invalid_social_contract_call'
+      if (
+        !isPlainObject(params[0]) ||
+        !hasOnlyKeys(
+          params[0],
+          new Set(['from', 'contract', 'method', 'amount', 'args', 'maxFee'])
+        )
+      )
+        return 'invalid_social_contract_call'
+      return validateSocialContractCall({
+        ...params[0],
+        maxFee: params[0].maxFee === undefined ? '0.1' : params[0].maxFee,
+      })
 
     default:
       return 'unsupported_rpc_method'

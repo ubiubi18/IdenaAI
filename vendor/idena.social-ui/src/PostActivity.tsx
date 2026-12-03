@@ -1,3 +1,4 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { type Post, type Poster, type PostTips, type Tip } from './logic/asyncUtils';
 import { Link, useLocation, useOutletContext } from 'react-router';
 import { type BrowserStateHistorySettings, type MouseEventLocal, type PostActivityItem, type PostMediaAttachment } from './App.exports';
@@ -35,10 +36,10 @@ type PostActivityProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryPostMediaHandler: (id: string) => Promise<boolean>,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     postActivityRef: React.RefObject<Map<string, PostActivityItem>>,

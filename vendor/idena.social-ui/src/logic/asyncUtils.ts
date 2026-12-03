@@ -16,7 +16,7 @@ import { cachePost } from "./postsStore";
 import { cacheMessage } from "./messagesStore";
 import { getTopicFromChannelId } from './topics';
 import { readDesktopBootstrap } from './desktopBootstrap';
-import { ERROR_LOADING_MEDIA_FILE_NAME, getAvMediaType, getMediaKind, sniffMediaFormat, withoutMediaDetails } from "./media";
+import { ERROR_LOADING_MEDIA_FILE_NAME, getAvMediaType, getMediaKind, sniffMediaFormat, splitPostMedia, withoutMediaDetails } from "./media";
 import { isAddressBanned } from './moderation';
 import { recordBuiltTransaction } from './moderatorWitnesses';
 
@@ -103,13 +103,16 @@ export type Post = {
     channelPostId: string,
     message: string,
     messageResolved: boolean,
+    // As the contract emits them: each media and each type joined with commas (see splitPostMedia).
     media: string,
     mediaType?: string,
     mediaResolved: boolean,
+    mediaItems?: MediaItem[],
     txHash: string,
     replyToPostId: string,
     postLevel: 'Post' | 'Reply' | 'Comment',
     isLike: boolean,
+    // A post cached before posts could hold several media keeps its one media here instead of mediaItems.
     image?: File,
     video?: File,
     audio?: File,
@@ -117,6 +120,8 @@ export type Post = {
     contractAddress?: string,
     orphaned: boolean,
 };
+// cid is empty for media stored in the post itself.
+export type MediaItem = { file: File, cid: string };
 export type Message = {
     timestamp: number,
     txHash: string,
@@ -802,6 +807,21 @@ export const getMedia = async (id: string, media: string, mediaType: string | un
     return { id, ...await getMediaFromBytes(bytes, mediaType ?? ''), cid };
 };
 
+export type PostMediaPromise = Promise<{ id: string, mediaItems: MediaItem[] }>;
+export const getPostMedia = async (id: string, media: string, mediaType: string | undefined, rpcClient: RpcClient): PostMediaPromise => {
+    const mediaItems = await Promise.all(splitPostMedia(media, mediaType).map(async (item) => {
+        try {
+            const resolved = await getMedia(id, item.media, item.mediaType, rpcClient);
+            return { file: getMediaFile(resolved) ?? await getErrorLoadingMediaFile(), cid: resolved.cid };
+        } catch {
+            // e.g. inline media that isn't base64
+            return { file: await getErrorLoadingMediaFile(), cid: item.media.startsWith('ipfs://') ? item.media.split('ipfs://')[1] : '' };
+        }
+    }));
+
+    return { id, mediaItems };
+};
+
 const getMediaFromBytes = async (bytes: Uint8Array, mediaType: string): Promise<MediaFiles> => {
     const media: MediaFiles = { image: undefined, video: undefined, audio: undefined };
     const bytesCopy = new Uint8Array(bytes);
@@ -963,8 +983,22 @@ export const getErrorLoadingMediaFile = async () => {
 
 export const getMediaFile = (item?: Partial<MediaFiles>) => item?.image ?? item?.video ?? item?.audio;
 
-export const hasRetryableMediaError = (item?: Pick<Post | Message, 'media' | 'image'>) =>
+export const hasRetryableMediaError = (item?: Pick<Message, 'media' | 'image'>) =>
     !!item?.media?.startsWith('ipfs://') && item.image?.name === ERROR_LOADING_MEDIA_FILE_NAME;
+
+export const getPostMediaItems = (post?: Post): MediaItem[] => {
+    if (post?.mediaItems) {
+        return post.mediaItems;
+    }
+
+    const file = getMediaFile(post);
+
+    return file ? [{ file, cid: post?.cid ?? '' }] : [];
+};
+
+// Media from IPFS that didn't load. Retry fetches all of the post's media again.
+export const hasRetryablePostMediaError = (post?: Post) =>
+    getPostMediaItems(post).some((item) => !!item.cid && item.file.name === ERROR_LOADING_MEDIA_FILE_NAME);
 
 export const processTip = async (
     transaction: EventTransaction,
@@ -1615,7 +1649,7 @@ export const submitPost = async (
     const { txAmount, args, payload } = getMakePostTransactionPayload(makePostMethod, inputPost, replyToPostId, channelId, media, mediaType);
     const inputPostLength = inputPost.length + JSON.stringify(media).length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         makePostMethod,
@@ -1653,7 +1687,7 @@ export const submitSendTip = async (
     payload.setArgs(args);
     payload.method = sendTipMethod;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendTipMethod,
@@ -1743,7 +1777,7 @@ export const submitMessage = async (
     const { txAmount, args, payload } = getSendMessageTransactionPayload(sendMessageMethod, inputMessage, inputMessageHash);
     const inputMessageLength = JSON.stringify(inputMessage).length + inputMessageHash.length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendMessageMethod,
@@ -1764,6 +1798,63 @@ type CallContractArg = {
     index: number;
     value: string;
 };
+
+type CallReceiptAction = { success?: boolean, error?: string, inputAction?: { gasLimit?: number }, subActionResults?: CallReceiptAction[] };
+type CallReceipt = { success: boolean, error?: string, txFee: string, gasCost: string, gasUsed?: number, actionResult?: CallReceiptAction };
+
+// The errors of a dry run: the call's own, then its actions', a promise's callback included (a refused callback only
+// shows in its action result).
+const getCallReceiptErrors = (receipt: CallReceipt) => {
+    const errors: string[] = [];
+
+    const walk = (action?: CallReceiptAction) => {
+        if (!action) return;
+        if (action.success === false && action.error) errors.push(action.error);
+        action.subActionResults?.forEach(walk);
+    };
+
+    walk(receipt.actionResult);
+
+    if (!receipt.success && receipt.error) {
+        errors.unshift(receipt.error);
+    }
+
+    return [...new Set(errors)];
+};
+
+// WASM gas per unit of gas (idena-go's costs.GasToWasmGas).
+const WASM_GAS_PER_GAS = 100;
+
+// The node's dry run of a contract call: about the fee it takes, and the max fee to send it with, in iDNA, as
+// idena-desktop and idena-mobile work them out. The node sets the call's gas limit from its max fee, and each promise
+// the call makes (makePost's getIdentity) reserves gas out of it, given back after, so the max fee covers that gas
+// too; then twice it all, as the gas price may change before the call is in a block. Only the fee used is taken.
+// Throws with the contract's or the node's reason.
+export const estimateContractCall = async (rpcClient: RpcClient, params: { from: string, contract: string, method: string, amount: number, args: CallContractArg[] }) => {
+    const { result: receipt, error } = await rpcClient('contract_estimateCall', [params]) as { result?: CallReceipt, error?: { message?: string } };
+
+    if (error || !receipt) {
+        throw new Error(error?.message || 'The node could not estimate the call.');
+    }
+
+    const errors = getCallReceiptErrors(receipt);
+
+    if (!receipt.success || errors.length) {
+        throw new Error(errors[0] || 'The contract refused the call.');
+    }
+
+    const gasCost = new Decimal(receipt.gasCost);
+    const fee = new Decimal(receipt.txFee).add(gasCost);
+    const gasUsed = new Decimal(receipt.gasUsed ?? 0);
+    const reservedWasmGas = (receipt.actionResult?.subActionResults ?? []).reduce((sum, action) => sum.add(action?.inputAction?.gasLimit ?? 0), new Decimal(0));
+    const reservedGas = reservedWasmGas.div(WASM_GAS_PER_GAS).ceil();
+    const reserved = gasUsed.gt(0) ? gasCost.mul(reservedGas).div(gasUsed) : new Decimal(0);
+
+    return { fee, maxFee: fee.add(reserved).mul(2).toDecimalPlaces(6, Decimal.ROUND_UP) };
+};
+
+// Sends a contract call: with the node's key (RPC), or through the Idena App. With RPC, an error is why the dry run
+// refused the call, which then isn't sent.
 export const makeCallTransaction = async (
     from: string,
     to: string,
@@ -1776,9 +1867,33 @@ export const makeCallTransaction = async (
     args: CallContractArg[],
     payload: CallContractAttachment,
     inputPostLength = 0,
-) => {
+): Promise<{ error?: string }> => {
     const appUrl = makePostsWith === 'idena-app' ? normalizeWebAppUrl(webAppUrl) : null;
     if (makePostsWith === 'idena-app' && !appUrl) throw new Error('Invalid Idena Web App URL');
+    if (makePostsWith === 'rpc') {
+        const amount = txAmount.toNumber();
+        let maxFee: Decimal;
+
+        try {
+            ({ maxFee } = await estimateContractCall(rpcClient, { from, contract: to, method, amount, args }));
+        } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error) };
+        }
+
+        const response = await rpcClient('contract_call', [
+            {
+                from,
+                contract: to,
+                method,
+                amount,
+                args,
+                maxFee: maxFee.toFixed(),
+            }
+        ]);
+        return response.error ? { error: response.error.message || String(response.error) } : {};
+    }
+
+    // The Idena App's transaction is usually built with the restricted node, which has no dry run.
     const maxFeeResult = await getMaxFee(rpcClient, {
         from,
         to,
@@ -1787,20 +1902,7 @@ export const makeCallTransaction = async (
         payload,
     });
 
-    const { maxFeeDecimal, maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
-
-    if (makePostsWith === 'rpc') {
-        return await rpcClient('contract_call', [
-            {
-                from,
-                contract: to,
-                method,
-                amount: txAmount.toNumber(),
-                args,
-                maxFee: maxFeeDecimal,
-            }
-        ]);
-    }
+    const { maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
 
     if (makePostsWith === 'idena-app') {
         const { nonce, epoch } = await getNonceAndEpoch(rpcClient, from);
@@ -1815,6 +1917,8 @@ export const makeCallTransaction = async (
         dnaLink.searchParams.set('callback_url', `${callbackUrl}?method=${method}`);
         window.open(dnaLink.toString(), '_blank', 'noopener');
     }
+
+    return {};
 };
 
 export const getNonceAndEpoch = async (rpcClient: RpcClient, address: string) => {
@@ -1927,15 +2031,16 @@ export const resolveNewTextForMessages = async (
 };
 
 export const resolveNewMediaForPosts = async (
-    mediaPromises: MediaPromise[],
+    mediaPromises: PostMediaPromise[],
     postsRef: React.RefObject<Record<string, Post>>,
     cacheEnabled = true,
 ) => {
     const media = await Promise.all(mediaPromises);
     for (let index = 0; index < media.length; index++) {
-        const { id, ...messagesPropsWithoutId } = media[index];
-        const updatedPost = { ...postsRef!.current[id], ...messagesPropsWithoutId, mediaResolved: true };
-        if (cacheEnabled) await cachePost(updatedPost as Post);
+        const { id, mediaItems } = media[index];
+        // The fields of a post cached before posts could hold several media go: mediaItems replaces them.
+        const updatedPost: Post = { ...postsRef!.current[id], image: undefined, video: undefined, audio: undefined, cid: undefined, mediaItems, mediaResolved: true };
+        if (cacheEnabled) await cachePost(updatedPost);
         postsRef!.current = { ...postsRef!.current, [id]: updatedPost };
     }
 };

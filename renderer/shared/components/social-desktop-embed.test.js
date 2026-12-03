@@ -13,7 +13,30 @@ const {
 } = require('./social-desktop-rpc-policy')
 const {IDENA_SOCIAL_ENTRY_URL} = require('../../../main/idena-social-protocol')
 
-describe('idena.social v12.9 desktop RPC boundary', () => {
+describe('idena.social desktop RPC boundary', () => {
+  it('allows only bounded read-only RPC requests for the post cost preview', () => {
+    const from = '0x0000000000000000000000000000000000000001'
+    const payload = `0x0a2401551220${'00'.repeat(32)}1002`
+    const store = {type: 21, from, payload}
+    expect(validateSocialRpcRequest('cid', 'ipfs_cid', ['0x1234'])).toBeNull()
+    expect(validateSocialRpcRequest('bad-cid', 'ipfs_cid', ['0x123'])).toBe(
+      'invalid_rpc_params'
+    )
+    expect(
+      validateSocialRpcRequest('store', 'bcn_estimateTx', [store])
+    ).toBeNull()
+    expect(
+      validateSocialRpcRequest('bad-store', 'bcn_estimateTx', [
+        {...store, type: 16},
+      ])
+    ).toBe('invalid_rpc_params')
+    expect(
+      validateSocialRpcRequest('extra-store', 'bcn_estimateTx', [
+        {...store, amount: 1},
+      ])
+    ).toBe('invalid_rpc_params')
+  })
+
   it('targets the exact v12 contract', () => {
     expect(SOCIAL_CONTRACT_ADDRESS).toBe(
       '0x840e092e31e9656fF15E541505039ed77585338E'
@@ -399,9 +422,15 @@ describe('idena.social v12.9 desktop RPC boundary', () => {
     ).toBeNull()
     expect(
       validateSocialRpcRequest('post-estimate', 'contract_estimateCall', [
-        {...messageCall, method: 'makePost', amount: '0.00001'},
+        {
+          from: messageCall.from,
+          contract: messageCall.contract,
+          method: 'makePost',
+          amount: '0.00001',
+          args: [{format: 'string', index: 0, value: '{"message":"hello"}'}],
+        },
       ])
-    ).toBe('invalid_social_contract_call')
+    ).toBeNull()
     expect(
       validateSocialRpcRequest(
         'other-contract-estimate',

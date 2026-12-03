@@ -1,3 +1,4 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useEffect, useReducer, useRef, useState } from "react";
 import { useLocation, useOutletContext } from "react-router";
 import { type Message, type Poster } from "./logic/asyncUtils";
@@ -34,9 +35,9 @@ type MessagesProps = {
     submittingLike: string,
     inputPostDisabled: boolean,
     submitting: boolean,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryMessageMediaHandler: (id: string) => Promise<boolean>,
     handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
     handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
@@ -114,7 +115,8 @@ function Messages() {
 
     const { visibleItems: visibleConversationKeys, hasMore, sentinelRef } = useInfiniteScroll(latestConversationActivity, locationKey);
 
-    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main'];
+    // a message holds one media
+    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main']?.[0];
 
     useEffect(() => {
         handleSetInputCredentialsApplied(true);
@@ -174,7 +176,7 @@ function Messages() {
         recipientsRef.current.length ||
         recipientInputRef.current?.value.trim() ||
         mainTextareaRef.current?.value ||
-        postMediaAttachmentsRef.current['message-main']
+        (postMediaAttachmentsRef.current['message-main']?.length ?? 0) > 0
     );
 
     const importFlipDelivery = async (file: File) => {
@@ -311,7 +313,8 @@ function Messages() {
                 </button>}
             </div>}
             <ComposerToolbarComponent
-                hasAttachment={!!mainPostMediaAttachment}
+                attachmentCount={mainPostMediaAttachment ? 1 : 0}
+                maxAttachments={1}
                 onAddImage={(e) => handleOpenAddMediaModal(e, 'main', 'message')}
                 onRemoveImage={(e) => removeMediaHandler(e, 'main')}
                 copyTxId="message-copytx-main"

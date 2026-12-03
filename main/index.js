@@ -61,6 +61,9 @@ const {
   parseContractArgument,
   socialContractCallRequiresConfirmation,
   validateSocialContractCall,
+  validateSocialContractEstimate,
+  validateSocialCidRequest,
+  validateSocialStoreEstimateRequest,
   validateSocialProfileCall,
   validateSocialProfilePictureCid,
   validateSocialProfileReadMap,
@@ -253,6 +256,7 @@ const VALIDATION_SUBMIT_RPC_TIMEOUT_MS = 4000
 const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'bcn_block',
   'bcn_blockAt',
+  'bcn_estimateTx',
   'bcn_feePerGas',
   'bcn_getRawTx',
   'bcn_lastBlock',
@@ -268,6 +272,7 @@ const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'dna_identity',
   'dna_storeToIpfs',
   'ipfs_add',
+  'ipfs_cid',
   'ipfs_get',
   'ipfs_getProfilePicture',
 ])
@@ -528,6 +533,12 @@ function validateSocialRpcRequest(payload = {}) {
         ? null
         : 'invalid_rpc_params'
 
+    case 'ipfs_cid':
+      return validateSocialCidRequest(params)
+
+    case 'bcn_estimateTx':
+      return validateSocialStoreEstimateRequest(params)
+
     case 'dna_storeToIpfs':
       return params.length === 1 &&
         isPlainObject(params[0]) &&
@@ -548,8 +559,8 @@ function validateSocialRpcRequest(payload = {}) {
         : validateSocialProfileReadMap(params)
 
     case 'contract_estimateCall':
-      return params.length === 1 && params[0]?.method === 'sendMessage'
-        ? validateSocialContractCall(params[0])
+      return params.length === 1
+        ? validateSocialContractEstimate(params[0])
         : 'invalid_social_contract_call'
 
     case 'contract_call':
@@ -732,7 +743,11 @@ async function performSocialRpc(payload = {}) {
     )
   }
 
-  if (!['contract_call', 'contract_estimateCall'].includes(payload.method)) {
+  if (
+    !['contract_call', 'contract_estimateCall', 'bcn_estimateTx'].includes(
+      payload.method
+    )
+  ) {
     return performNodeRpc(payload)
   }
 
@@ -751,6 +766,10 @@ async function performSocialRpc(payload = {}) {
     coinbase !== String(call.from || '').toLowerCase()
   ) {
     return {error: {message: 'social_contract_caller_mismatch'}}
+  }
+
+  if (payload.method === 'bcn_estimateTx') {
+    return performNodeRpc(payload)
   }
 
   if (socialContractCallRequiresConfirmation(call)) {

@@ -1,3 +1,4 @@
+import type { MediaItem } from '../logic/asyncUtils';
 import { getDisplayAddressShort, getDisplayDateTime, getDisplayTimeAgo, getIdentityStatus, getMessageLines, getProfilePic, likeEmoji } from "../logic/utils";
 import { initDomSettings, type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostDomSettings, type PostMediaAttachment } from "../App.exports";
 import { getChildPostIds, getMediaFile, getPlaceholderPoster, hasRetryableMediaError, type Message, type Poster } from "../logic/asyncUtils";
@@ -26,7 +27,7 @@ type ConversationComponentProps = {
     postersRef: React.RefObject<Record<string, Poster>>,
     conversationsRef: React.RefObject<Record<string, Conversation>>,
     messagesRef: React.RefObject<Record<string, Message>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
     setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
     inputPostDisabled: boolean,
@@ -41,7 +42,7 @@ type ConversationComponentProps = {
     handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
     handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryMessageMediaHandler: (messageId: string) => Promise<boolean>,
     submittingMessage: string,
     submittingLike: string,
@@ -245,7 +246,8 @@ function ConversationComponent(props: ConversationComponentProps) {
 
     const showReplies = !postDomSettingsItem.repliesHidden;
 
-    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`];
+    // a message holds one media
+    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`]?.[0];
 
     return <>
         <div className={`flex flex-col gap-1 border-b border-line px-4 py-3 ${showNewMessages ? 'bg-btn/50' : ''} ${!isConversationOutlet ? 'cursor-pointer' : ''}`} onClick={() => handleConversationClick(conversationKey)}>
@@ -291,7 +293,7 @@ function ConversationComponent(props: ConversationComponentProps) {
                     }
 
                     const messageMediaFile = getMediaFile(message);
-                    const messageMedia = messageMediaFile && <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={messageMediaFile} onExpandImage={(e) => handleExpandImageModal(e, messageMediaFile, message.cid)} />;
+                    const messageMedia = messageMediaFile && <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={messageMediaFile} onExpandImage={(e) => handleExpandImageModal(e, [{ file: messageMediaFile, cid: message.cid ?? '' }], 0)} />;
 
                     return (
                         <li key={message.messageId} className={`flex items-end gap-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
@@ -387,7 +389,8 @@ function ConversationComponent(props: ConversationComponentProps) {
                 </div>}
                 <ComposerToolbarComponent
                     compact
-                    hasAttachment={!!postMediaAttachment}
+                    attachmentCount={postMediaAttachment ? 1 : 0}
+                    maxAttachments={1}
                     onAddImage={(e) => handleOpenAddMediaModal(e, conversationKey, 'message')}
                     onRemoveImage={(e) => removeMediaHandler(e, conversationKey)}
                     copyTxId={`message-copytx-${conversationKey}`}

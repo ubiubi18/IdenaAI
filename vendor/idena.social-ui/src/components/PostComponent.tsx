@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useReducer, type FocusEventHandler, type ReactNode } from 'react';
-import { getChildPostIds, getMediaFile, breakingChanges, hasRetryableMediaError, type Post, type PostTips, type Poster } from '../logic/asyncUtils';
-import MediaComponent from './MediaComponent';
+import { getChildPostIds, breakingChanges, getPostMediaItems, hasRetryablePostMediaError, type MediaItem, type Post, type PostTips, type Poster } from '../logic/asyncUtils';
+import MediaGalleryComponent from './MediaGalleryComponent';
 import MediaRetryButtonComponent from './MediaRetryButtonComponent';
-import { getDisplayAddress, getDisplayAddressShort, getDisplayDateTime, getDisplayFullDate, getDisplayTimeAgo, getDisplayTipAmount, getIdentityStatus, getMessageLines, getProfilePic, getShortDisplayTipAmount, likeEmoji } from '../logic/utils';
+import { getDisplayAddress, getDisplayAddressShort, getDisplayDateTime, getDisplayFullDate, getDisplayTimeAgo, getDisplayTipAmount, getIdentityStatus, getMessageLines, getProfilePic, getShortDisplayTipAmount, likeEmoji, withMovedMediaAttachment, withoutMediaAttachment } from '../logic/utils';
+import { countPostMediaNotShown, MAX_POST_MEDIA_ITEMS } from '../logic/media';
 import { initDomSettings, initPostOutletDomSettings, initProfileRepliesDomSettings, type BrowserStateHistorySettings, type MouseEventLocal, type PostDomSettings, type PostMediaAttachment } from '../App.exports';
 import { useLocation, useNavigate } from 'react-router';
 import { readDesktopBootstrap } from '../logic/desktopBootstrap';
@@ -48,10 +49,10 @@ type PostComponentProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryPostMediaHandler: (postId: string) => Promise<boolean>,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     postersRef: React.RefObject<Record<string, Poster>>,
@@ -209,7 +210,7 @@ function PostComponent(props: PostComponentProps) {
 
     const messageLinesDisplay = showTruncatedMessageLines ? truncatedMessageLines : messageLines;
 
-    const postMediaAttachment = postMediaAttachmentsRef.current[`post-${uniqueKey}-${post.postId}`];
+    const postMediaAttachments = postMediaAttachmentsRef.current[`post-${uniqueKey}-${post.postId}`] ?? [];
 
     const repliesToThisPost = [ ...getChildPostIds(post.postId, replyPostsTreeRef.current).reverse(), ...getChildPostIds(post.postId, deOrphanedReplyPostsTreeRef.current) ];
     const showReplies = !postDomSettingsItem.repliesHidden;
@@ -346,10 +347,16 @@ function PostComponent(props: PostComponentProps) {
         }
     };
 
-    const removeMediaHandler = (e: MouseEventLocal, location: string) => {
+    // without index, removes all the media
+    const removeMediaHandler = (e: MouseEventLocal, location: string, index?: number) => {
         e.stopPropagation();
 
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`post-${location}`]: undefined };
+        postMediaAttachmentsRef.current = withoutMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, index);
+        forceUpdate();
+    };
+
+    const reorderMediaHandler = (location: string, from: number, to: number) => {
+        postMediaAttachmentsRef.current = withMovedMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, from, to);
         forceUpdate();
     };
 
@@ -417,14 +424,21 @@ function PostComponent(props: PostComponentProps) {
         }
     };
 
-    const renderMedia = (mediaPost: Post, wrapperClassName: string, mediaClassName: string) => {
-        const mediaFile = getMediaFile(mediaPost);
+    const renderMedia = (mediaPost: Post, wrapperClassName: string, mediaClassName: string, gridClassName: string) => {
+        const mediaItems = getPostMediaItems(mediaPost);
         // Not for a revealed hidden post: a retry caches the post, and hidden content is never cached.
-        const retryable = hasRetryableMediaError(mediaPost) && !getPostHiddenStatus(mediaPost);
+        const retryable = hasRetryablePostMediaError(mediaPost) && !getPostHiddenStatus(mediaPost);
+        const notShownCount = countPostMediaNotShown(mediaPost.media ?? '');
 
-        return mediaFile && <div className={`${wrapperClassName} ${retryable ? 'flex flex-wrap items-center gap-x-3 gap-y-2' : ''}`}>
-            <MediaComponent className={mediaClassName} file={mediaFile} onExpandImage={(e) => handleExpandImageModal(e, mediaFile, mediaPost.cid)} />
+        return mediaItems.length > 0 && <div className={`${wrapperClassName} ${retryable ? 'flex flex-wrap items-center gap-x-3 gap-y-2' : ''}`}>
+            <MediaGalleryComponent
+                files={mediaItems.map((item) => item.file)}
+                singleClassName={mediaClassName}
+                gridClassName={gridClassName}
+                onExpandImage={(e, index) => handleExpandImageModal(e, mediaItems, index)}
+            />
             {retryable && <MediaRetryButtonComponent onRetry={() => retryPostMediaHandler(mediaPost.postId)} />}
+            {notShownCount > 0 && <p className="mt-1 basis-full text-[13px] text-ink-muted">{`This post holds ${notShownCount} more media, not shown: up to ${MAX_POST_MEDIA_ITEMS} are shown per post.`}</p>}
         </div>;
     };
 
@@ -450,7 +464,7 @@ function PostComponent(props: PostComponentProps) {
                     </div>
                     {isPostOutlet && <PostMenuComponent post={post} rootPostId={postId} />}
                     <p className={`min-w-0 basis-full text-ink [word-break:break-word] ${isPostOutlet ? 'mt-3 text-[17px]/6' : 'text-[15px]/5'}`}>{messageLinesDisplay.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(post, e)}>Show more</a></span>}</p>
-                    {renderMedia(post, 'mt-3 min-w-0 basis-full', 'max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line')}
+                    {renderMedia(post, 'mt-3 min-w-0 basis-full', 'max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line', 'w-full sm:max-w-100')}
                     {isPostOutlet && <div className="basis-full py-4 text-[15px] text-ink-muted">
                         <a className="hover:underline" href={`https://scan.idena.io/transaction/${post.txHash}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{`${displayTime} · ${getDisplayFullDate(post.timestamp)}`}</a>
                     </div>}
@@ -486,13 +500,20 @@ function PostComponent(props: PostComponentProps) {
                             onBlur={replyInputOnBlurHandler}
                             onClick={(e) => e.stopPropagation()}
                         />
-                        {postMediaAttachment ? <div className="mt-3">
-                            <MediaComponent className="max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
+                        {postMediaAttachments.length ? <div className="mt-3">
+                            <MediaGalleryComponent
+                                files={postMediaAttachments.map((attachment) => attachment.file)}
+                                singleClassName="max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line"
+                                gridClassName="w-full sm:max-w-92"
+                                onRemove={(e, index) => removeMediaHandler(e, `${uniqueKey}-${post.postId}`, index)}
+                                onReorder={(from, to) => reorderMediaHandler(`${uniqueKey}-${post.postId}`, from, to)}
+                            />
                         </div> : null}
                         <div className="pt-2">
                             <ComposerToolbarComponent
                                 compact
-                                hasAttachment={!!postMediaAttachment}
+                                attachmentCount={postMediaAttachments.length}
+                                maxAttachments={MAX_POST_MEDIA_ITEMS}
                                 onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${post.postId}`, 'post')}
                                 onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${post.postId}`)}
                                 copyTxId={`post-copytx-${uniqueKey}-${post.postId}`}
@@ -523,7 +544,7 @@ function PostComponent(props: PostComponentProps) {
 
                         const messageLinesDisplay = showTruncatedMessageLines ? truncatedMessageLines : messageLines;
 
-                        const postMediaAttachment = postMediaAttachmentsRef.current[`post-${uniqueKey}-${replyPost.postId}`];
+                        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${uniqueKey}-${replyPost.postId}`] ?? [];
 
                         const showDiscussion = !postDomSettingsItem.repliesHidden;
                         const discussParentId = discussPrefix + replyPost.postId;
@@ -566,7 +587,7 @@ function PostComponent(props: PostComponentProps) {
                                                 <PostMenuComponent post={replyPost} rootPostId={postId} />
                                             </div>
                                             <p className="text-[15px]/5 text-ink [word-break:break-word]">{messageLinesDisplay.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(replyPost, e)}>Show more</a></span>}</p>
-                                            {renderMedia(replyPost, 'mt-3', 'max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line')}
+                                            {renderMedia(replyPost, 'mt-3', 'max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line', 'w-full sm:max-w-92')}
                                             {replyIsRevealed ? renderRevealedBar(replyPost, commentsToggle) :                                             <div className="mt-1 -ml-2 flex max-w-[425px] text-[13px] text-ink-muted">
                                                 <div className={`flex flex-1 items-center ${discussionPostComments.length || showDiscussion ? 'text-comment' : ''}`}>
                                                     <button type="button" aria-label="Comment" title="Comment" className={`${actionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={() => toggleReplyDiscussionHandler(replyPost)}>
@@ -638,7 +659,7 @@ function PostComponent(props: PostComponentProps) {
                                                                     <div className="max-h-[9999px] text-[14px]/5 text-ink">
                                                                         <p className="[word-break:break-word]">{messageLines.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}</p>
                                                                     </div>
-                                                                    {renderMedia(discussionPost, 'mt-2', 'max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line')}
+                                                                    {renderMedia(discussionPost, 'mt-2', 'max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line', 'w-full sm:max-w-74')}
                                                                     {commentIsRevealed ? renderRevealedBar(discussionPost) :                                                                     <div className="-ml-1.5 flex gap-4 text-[13px] text-ink-muted">
                                                                         <button type="button" aria-label="Reply" title="Reply" className={`${commentActionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={() => setDiscussReplyToPostIdHandler(replyPost, discussionPost.postId)}>
                                                                             <ReplyIcon className="size-4" />
@@ -680,13 +701,20 @@ function PostComponent(props: PostComponentProps) {
                                                         placeholder="Post your comment"
                                                         disabled={postActionDisabled}
                                                     />
-                                                    {postMediaAttachment && <div className="my-2">
-                                                        <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
+                                                    {postMediaAttachments.length > 0 && <div className="my-2">
+                                                        <MediaGalleryComponent
+                                                            files={postMediaAttachments.map((attachment) => attachment.file)}
+                                                            singleClassName="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line"
+                                                            gridClassName="w-full sm:max-w-74"
+                                                            onRemove={(e, index) => removeMediaHandler(e, `${uniqueKey}-${replyPost.postId}`, index)}
+                                                            onReorder={(from, to) => reorderMediaHandler(`${uniqueKey}-${replyPost.postId}`, from, to)}
+                                                        />
                                                     </div>}
                                                     <div className="pt-1">
                                                         <ComposerToolbarComponent
                                                             compact
-                                                            hasAttachment={!!postMediaAttachment}
+                                                            attachmentCount={postMediaAttachments.length}
+                                                            maxAttachments={MAX_POST_MEDIA_ITEMS}
                                                             onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${replyPost.postId}`, 'post')}
                                                             onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${replyPost.postId}`)}
                                                             copyTxId={`post-copytx-${uniqueKey}-${replyPost.postId}`}

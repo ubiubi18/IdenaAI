@@ -1,3 +1,4 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useLocation, useMatch, useNavigate, useOutletContext, useParams } from "react-router";
 import { getPoster, getPosterWithIndexerApi, type Post, type Poster, type PostTips, type RpcClient } from "./logic/asyncUtils";
@@ -39,9 +40,9 @@ type AddressProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     rpcClientRef: React.RefObject<RpcClient | undefined>,
