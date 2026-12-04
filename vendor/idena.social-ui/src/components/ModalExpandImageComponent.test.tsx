@@ -18,11 +18,12 @@ describe('ModalExpandImageComponent', () => {
         expect(markup).not.toContain('<a ');
     });
 
-    it('keeps opening ordinary inline images', () => {
+    it('previews ordinary inline images without opening their blob', () => {
         const image = new File(['image'], 'post.png', { type: 'image/png' });
         const markup = renderImage(image);
 
-        expect(markup).toContain('<a class="block" href="blob:preview"');
+        expect(markup).toContain('src="blob:preview"');
+        expect(markup).not.toContain('<a ');
     });
 
     it('keeps the gateway link for an IPFS image', () => {
