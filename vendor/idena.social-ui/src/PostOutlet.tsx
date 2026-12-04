@@ -1,9 +1,11 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useLocation, useNavigate, useOutletContext, useParams } from "react-router";
 import type { Post, Poster, PostTips } from "./logic/asyncUtils";
 import PostComponent from "./components/PostComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import LdsSpinnerComponent from "./components/LdsSpinnerComponent";
 import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
+import { createPostDisplayResolverFromRefs } from './logic/postDisplay';
 
 type PostOutletProps = {
     latestPosts: string[],
@@ -29,10 +31,10 @@ type PostOutletProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryPostMediaHandler: (id: string) => Promise<boolean>,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     noMorePastBlocks: boolean,
@@ -82,6 +84,7 @@ function PostOutlet() {
     const spotlightDiscussionPostId = location.state?.spotlightDiscussionPostId;
 
     const post = postsRef.current[postId!];
+    const removed = !!post && createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef)(postId!) === 'removed';
 
     const postUnavailable = noMorePastBlocks ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post couldn't be found.</p> : <>
         <LdsSpinnerComponent />
@@ -90,7 +93,7 @@ function PostOutlet() {
 
     return (<>
         <PageHeaderComponent title="Post" onBack={handleGoBack} />
-        {post ? <PostComponent
+        {removed ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post isn't available.</p> : post ? <PostComponent
             uniqueKey={postId!}
             postId={postId!}
             postsRef={postsRef}

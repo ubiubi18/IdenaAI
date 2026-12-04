@@ -29,12 +29,26 @@ function PostTipsConsumer() {
 }
 
 describe('social app route context', () => {
-    it('provides post tip state to feed and post routes on first render', () => {
+    it('withholds the feed until moderation history is synchronized', () => {
         const markup = renderToStaticMarkup(
             <MemoryRouter>
                 <Routes>
                     <Route element={<App />}>
                         <Route index element={<PostTipsConsumer />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>,
+        );
+        expect(markup).toContain('Synchronizing moderation history');
+        expect(markup).not.toContain('Post tips: 0');
+    });
+
+    it('provides post tip state to the settings route while synchronization is pending', () => {
+        const markup = renderToStaticMarkup(
+            <MemoryRouter initialEntries={['/settings']}>
+                <Routes>
+                    <Route element={<App />}>
+                        <Route path="settings" element={<PostTipsConsumer />} />
                     </Route>
                 </Routes>
             </MemoryRouter>,

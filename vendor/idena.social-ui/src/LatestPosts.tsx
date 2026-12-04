@@ -1,17 +1,23 @@
-import { MAX_POST_MEDIA_BYTES_RPC, type Post, type Poster, type PostTips, type RpcPostCostEstimate } from './logic/asyncUtils';
+import { MAX_POST_MEDIA_BYTES_RPC, type MediaItem, type Post, type Poster, type PostTips } from './logic/asyncUtils';
+import type { PostCost } from './logic/postCost';
 import { Navigate, useLocation, useNavigate, useOutletContext, useParams } from 'react-router';
 import PostComponent from './components/PostComponent';
 import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaAttachment } from './App.exports';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { DesktopBootstrap } from './logic/desktopBootstrap';
 import SortPostsByComponent from './components/SortPostsByComponent';
-import ObjectUrlImageComponent from './components/ObjectUrlImageComponent';
+import MediaGalleryComponent from './components/MediaGalleryComponent';
 import type { SocialContractOption } from './logic/socialContracts';
 import { isRenderableTopLevelPost } from './logic/feedVisibility';
 import PageHeaderComponent from './components/PageHeaderComponent';
 import ComposerToolbarComponent from './components/ComposerToolbarComponent';
+import { MAX_POST_MEDIA_ITEMS } from './logic/media';
+import { withMovedMediaAttachment, withoutMediaAttachment } from './logic/utils';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
 import { getDisplayTopic, getTopicChannelId, getTopicFromChannelId, isValidTopicName } from './logic/topics';
+import { createPostDisplayResolverFromRefs } from './logic/postDisplay';
+import OwnBanNoticeComponent from './components/OwnBanNoticeComponent';
+import { useAppContext } from './AppContext';
 
 type LatestPostsProps = {
     currentBlockCaptured: number,
@@ -43,14 +49,14 @@ type LatestPostsProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryPostMediaHandler: (id: string) => Promise<boolean>,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
-    estimatePostCostHandler: (inputText: string, mediaFile?: File | undefined) => Promise<RpcPostCostEstimate | null>,
-    mainComposerCostEstimate: RpcPostCostEstimate | null,
-    setMainComposerCostEstimate: React.Dispatch<React.SetStateAction<RpcPostCostEstimate | null>>,
+    estimatePostCostHandler: (location: string, replyToPostId: string | undefined, channelId: string | undefined, storeTextIpfs: boolean, storeMediaIpfs: boolean) => Promise<PostCost>,
+    mainComposerCostEstimate: PostCost | null,
+    setMainComposerCostEstimate: React.Dispatch<React.SetStateAction<PostCost | null>>,
     mainComposerCostEstimateError: string,
     setMainComposerCostEstimateError: React.Dispatch<React.SetStateAction<string>>,
     mainComposerCostEstimateLoading: boolean,
@@ -83,6 +89,7 @@ function HoverInfo({ label, widthClass = 'w-72' }: { label: string, widthClass?:
 }
 
 function LatestPosts() {
+    const { postersAddress } = useAppContext();
     const location = useLocation();
     const navigate = useNavigate();
     const { topic: topicParam } = useParams();
@@ -99,9 +106,9 @@ function LatestPosts() {
         latestPosts,
         latestActivity,
         postsRef,
-        postersRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
+        postersRef,
         discussPrefix,
         SET_NEW_POSTS_ADDED_DELAY,
         inputPostDisabled,
@@ -161,12 +168,14 @@ function LatestPosts() {
 
     const sortPostsBy = browserStateHistoryRef.current[locationKey].sortPostsBy;
     const sortedPostIds = sortPostsBy === 'latest-posts' ? latestPosts : latestActivity;
-    const mainPostMediaAttachment = postMediaAttachmentsRef.current[`post-${composerLocation}`];
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+    const mainPostMediaAttachments = postMediaAttachmentsRef.current[`post-${composerLocation}`] ?? [];
+    const attachmentFingerprint = mainPostMediaAttachments.map(({ file, ipfsUrl }) => `${file.name}:${file.size}:${file.lastModified}:${ipfsUrl ?? ''}`).join('|');
     const mainFeeTooltipText = mainComposerCostEstimate
-        ? `Current conservative max-fee cap from your own node RPC: about ${mainComposerCostEstimate.totalMaxFeeDna} iDNA. Breakdown: contract call ${mainComposerCostEstimate.contractCallMaxFeeDna} iDNA${mainComposerCostEstimate.imageStoredToIpfs ? `, image storage ${mainComposerCostEstimate.imageStoreMaxFeeDna} iDNA` : ''}${mainComposerCostEstimate.textStoredToIpfs ? `, long-text storage ${mainComposerCostEstimate.textStoreMaxFeeDna} iDNA` : ''}. The actual charged fee can be lower.`
-        : 'Start typing or attach an image to request a conservative max-fee estimate from your own node RPC.';
+        ? `Estimated total from your node: ${mainComposerCostEstimate.total.toString()} iDNA. Maximum balance needed for the transactions: ${mainComposerCostEstimate.most.toString()} iDNA. Only the fees used are charged.`
+        : 'Start typing or attach media to request a cost estimate from your own node RPC.';
     const renderablePostIds = sortedPostIds.filter((postId) =>
-        isRenderableTopLevelPost(postsRef.current[postId]) &&
+        isRenderableTopLevelPost(postsRef.current[postId]) && resolveDisplay(postId) !== 'removed' &&
         (!topic || (topicValid && getTopicFromChannelId(postsRef.current[postId]?.channelId ?? '') === topic))
     );
     const visiblePostIds = proposalMode
@@ -241,7 +250,7 @@ function LatestPosts() {
                 return;
             }
 
-            if (!mainDraftText && !mainPostMediaAttachment?.file) {
+            if (!mainDraftText && mainPostMediaAttachments.length === 0) {
                 setMainComposerCostEstimate(null);
                 setMainComposerCostEstimateLoading(false);
                 return;
@@ -250,8 +259,7 @@ function LatestPosts() {
             setMainComposerCostEstimateLoading(true);
 
             try {
-                const estimateMediaFile = mainPostMediaAttachment?.ipfsUrl ? undefined : mainPostMediaAttachment?.file;
-                const estimate = await estimatePostCostHandler(mainDraftText, estimateMediaFile);
+                const estimate = await estimatePostCostHandler(composerLocation, undefined, composerChannelId, true, true);
                 if (!canceled) {
                     setMainComposerCostEstimate(estimate);
                 }
@@ -278,16 +286,22 @@ function LatestPosts() {
         inputSendingTxs,
         mainComposerDisabled,
         mainDraftText,
-        mainPostMediaAttachment?.file,
-        mainPostMediaAttachment?.ipfsUrl,
+        attachmentFingerprint,
+        composerLocation,
+        composerChannelId,
         setMainComposerCostEstimate,
         setMainComposerCostEstimateError,
         setMainComposerCostEstimateLoading,
     ]);
-    const removeMediaHandler = (e: MouseEventLocal, location: string) => {
+    const removeMediaHandler = (e: MouseEventLocal, location: string, index?: number) => {
         e?.stopPropagation();
 
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`post-${location}`]: undefined };
+        postMediaAttachmentsRef.current = withoutMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, index);
+        forceUpdate();
+    };
+
+    const reorderMediaHandler = (location: string, from: number, to: number) => {
+        postMediaAttachmentsRef.current = withMovedMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, from, to);
         forceUpdate();
     };
 
@@ -316,27 +330,34 @@ function LatestPosts() {
                     )}
                 </div>
             )}
+            <OwnBanNoticeComponent postersAddress={postersAddress} className="mx-4" />
             <textarea
                 key={composerLocation}
                 id={`post-input-${composerLocation}`}
                 rows={4}
-                className={`block w-full resize-none bg-transparent outline-none text-xl/6 py-3 px-4 placeholder:text-ink-muted scrollbar-thin ${embeddedDesktopOnchainMode ? 'h-[120px] overflow-y-auto' : 'field-sizing-content min-h-[104px] max-h-[520px]'}`}
+                className="block w-full resize-none bg-transparent outline-none text-xl/6 py-3 px-4 placeholder:text-ink-muted field-sizing-content min-h-[104px] max-h-[520px] scrollbar-thin"
                 placeholder={proposalMode ? proposalComposerPlaceholder : topic ? `Post in ${getDisplayTopic(topic)}` : 'Write your post here...'}
                 disabled={mainComposerDisabled}
                 value={mainDraftText}
                 onChange={(event) => setMainDraftText(event.target.value)}
             />
-            {mainPostMediaAttachment && <div className="mx-4 my-1">
-                <ObjectUrlImageComponent className="max-h-[640px] w-auto max-w-full rounded-sm" file={mainPostMediaAttachment.file} />
+            {mainPostMediaAttachments.length > 0 && <div className="mx-4 my-1">
+                <MediaGalleryComponent
+                    files={mainPostMediaAttachments.map((attachment) => attachment.file)}
+                    singleClassName="max-h-[640px] w-auto max-w-full rounded-sm"
+                    gridClassName="w-full"
+                    onRemove={(e, index) => removeMediaHandler(e, composerLocation, index)}
+                    onReorder={(from, to) => reorderMediaHandler(composerLocation, from, to)}
+                />
             </div>}
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-muted">
                 <p>
-                    <strong>Image limit:</strong> {(MAX_POST_MEDIA_BYTES_RPC / (1024 * 1024)).toFixed(0)} MB
-                    <HoverInfo label="Supported formats: PNG, JPEG, GIF, WebP, AVIF, APNG, SVG. The current embedded RPC limit is 1 MB. In desktop RPC mode the file is stored through your own node IPFS path first and then referenced on-chain by CID." />
+                    <strong>Media limit:</strong> {MAX_POST_MEDIA_ITEMS} files, {Math.round(MAX_POST_MEDIA_BYTES_RPC / 1000)} KB each
+                    <HoverInfo label="Images, video and sound are prepared before upload. The desktop RPC bridge accepts up to five media files of 900 KB each after preparation and stores them through your own node IPFS path before referencing the CIDs on-chain." />
                 </p>
                 <p>
                     <strong>Posting model:</strong> RPC + on-chain reference
-                    <HoverInfo label="When enabled in the RPC posting dialog, text and local images add dna_storeToIpfs transactions before the contract call. Existing IPFS images are referenced directly." />
+                    <HoverInfo label="When enabled in the RPC posting dialog, text and local media add dna_storeToIpfs transactions before the contract call. Existing IPFS media is referenced directly." />
                 </p>
                 <p className={activeSocialContract.legacy ? 'text-amber-700' : ''}>
                     <strong>Contract:</strong> {activeSocialContract.shortLabel}
@@ -347,8 +368,8 @@ function LatestPosts() {
                     {mainComposerCostEstimateLoading
                         ? 'estimating…'
                         : mainComposerCostEstimate
-                            ? `about ${mainComposerCostEstimate.totalMaxFeeDna} iDNA`
-                            : mainComposerCostEstimateError || 'start typing or attach an image'}
+                            ? `${mainComposerCostEstimate.most.toString()} iDNA`
+                            : mainComposerCostEstimateError || 'start typing or attach media'}
                     <HoverInfo label={mainFeeTooltipText} widthClass="w-80" />
                 </p>
                 {mainComposerCostEstimateError && !mainComposerCostEstimateLoading && (
@@ -357,7 +378,8 @@ function LatestPosts() {
             </div>
             <div className="mt-3 border-t border-line pt-2">
                 <ComposerToolbarComponent
-                    hasAttachment={!!mainPostMediaAttachment}
+                    attachmentCount={mainPostMediaAttachments.length}
+                    maxAttachments={MAX_POST_MEDIA_ITEMS}
                     onAddImage={(e) => !mainComposerDisabled && handleOpenAddMediaModal(e, composerLocation, 'post')}
                     onRemoveImage={(e) => !mainComposerDisabled && removeMediaHandler(e, composerLocation)}
                     copyTxId={`post-copytx-${composerLocation}`}

@@ -158,6 +158,14 @@ export function ArrowLeftIcon({ className }: IconProps) {
     );
 }
 
+export function ArrowRightIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M4.5 12h15M13.25 5.75 19.5 12l-6.25 6.25" />
+        </svg>
+    );
+}
+
 export function ArrowUpIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
@@ -179,6 +187,19 @@ export function CloseIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
             <path d="M6 6l12 12M18 6 6 18" />
+        </svg>
+    );
+}
+
+export function GripIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className} fill="currentColor" stroke="none">
+            <circle cx="9" cy="6" r="1.6" />
+            <circle cx="15" cy="6" r="1.6" />
+            <circle cx="9" cy="12" r="1.6" />
+            <circle cx="15" cy="12" r="1.6" />
+            <circle cx="9" cy="18" r="1.6" />
+            <circle cx="15" cy="18" r="1.6" />
         </svg>
     );
 }
@@ -232,6 +253,22 @@ export function MoreIcon({ className }: IconProps) {
             <circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
             <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
             <circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+    );
+}
+
+export function ShieldIcon({ className, filled }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M12 3.25 4.75 6v5.5c0 4.5 3.1 8.3 7.25 9.25 4.15-.95 7.25-4.75 7.25-9.25V6z" fill={fillWhen(filled)} />
+        </svg>
+    );
+}
+
+export function FlagIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M5.75 20.75V4M5.75 4.75h11.5l-2.5 4.25 2.5 4.25H5.75" />
         </svg>
     );
 }

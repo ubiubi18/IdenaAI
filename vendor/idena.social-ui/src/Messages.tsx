@@ -1,15 +1,17 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useEffect, useReducer, useRef, useState } from "react";
 import { useLocation, useOutletContext } from "react-router";
 import { type Message, type Poster } from "./logic/asyncUtils";
 import { type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
 import ConversationComponent from "./components/ConversationComponent";
-import ObjectUrlImageComponent from "./components/ObjectUrlImageComponent";
 import { isValidAddress } from "./logic/utils";
 import { resolveMessagingRecipient } from "./logic/messageRecipients";
 import { isDirectDeliveryAuthor, parseDirectDelivery } from "./logic/directDelivery";
+import MediaComponent from "./components/MediaComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import ComposerToolbarComponent from "./components/ComposerToolbarComponent";
 import { CloseIcon, UserPlusIcon } from "./components/icons";
+import { getMediaKind } from "./logic/media";
 import { useInfiniteScroll } from "./logic/useInfiniteScroll";
 
 type MessagesProps = {
@@ -33,9 +35,9 @@ type MessagesProps = {
     submittingLike: string,
     inputPostDisabled: boolean,
     submitting: boolean,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryMessageMediaHandler: (id: string) => Promise<boolean>,
     handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
     handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
@@ -113,7 +115,8 @@ function Messages() {
 
     const { visibleItems: visibleConversationKeys, hasMore, sentinelRef } = useInfiniteScroll(latestConversationActivity, locationKey);
 
-    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main'];
+    // a message holds one media
+    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main']?.[0];
 
     useEffect(() => {
         handleSetInputCredentialsApplied(true);
@@ -173,7 +176,7 @@ function Messages() {
         recipientsRef.current.length ||
         recipientInputRef.current?.value.trim() ||
         mainTextareaRef.current?.value ||
-        postMediaAttachmentsRef.current['message-main']
+        (postMediaAttachmentsRef.current['message-main']?.length ?? 0) > 0
     );
 
     const importFlipDelivery = async (file: File) => {
@@ -303,14 +306,15 @@ function Messages() {
                 placeholder="Start a new message"
                 disabled={inputPostDisabled || submitting || messageSettingsInvalid}
             />
-            {mainPostMediaAttachment && <div className="relative w-fit">
-                <ObjectUrlImageComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
-                <button type="button" aria-label="Remove image" title="Remove image" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
+            {mainPostMediaAttachment && <div className="relative w-fit max-w-full">
+                <MediaComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
+                {getMediaKind(mainPostMediaAttachment.file.type) !== 'audio' && <button type="button" aria-label="Remove media" title="Remove media" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
                     <CloseIcon className="size-[18px]" />
-                </button>
+                </button>}
             </div>}
             <ComposerToolbarComponent
-                hasAttachment={!!mainPostMediaAttachment}
+                attachmentCount={mainPostMediaAttachment ? 1 : 0}
+                maxAttachments={1}
                 onAddImage={(e) => handleOpenAddMediaModal(e, 'main', 'message')}
                 onRemoveImage={(e) => removeMediaHandler(e, 'main')}
                 copyTxId="message-copytx-main"

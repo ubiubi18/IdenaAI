@@ -4,11 +4,12 @@ import { sendPendingMessage, stageMessageFile, type PreparedMessage } from './lo
 import { hexToUint8Array } from 'idena-sdk-js-lite';
 import { keccak256, sha3_256 } from 'js-sha3';
 import { encrypt } from 'eciesjs';
-import { type Message, type Post, type Poster, type PostTips, type Tip, type RpcPostCostEstimate, breakingChanges, copyMessageTx, copyPostTx, deOrphanReplyPosts, estimateRpcPostCost, getBlockAtWithIdenaIndexerApi, getLastBlockWithIdenaIndexerApi, getNewPostLatestActivity, getNewPost, getPastTxsWithIdenaIndexerApi, getPubKeyWithIdenaIndexerApi, getPubKeyWithRpc, getRpcClient, getblockTxsWithIdenaIndexerApi, hasRetryableMediaError, processMessage, processTip, resolveNewTextForPosts, resolveNewMediaForPosts, resolveNewTextForMessages, resolveNewMediaForMessages, saveReplyPostId, storeFileToIpfs, submitMessage, submitPost, submitSendTip, supportedImageTypes, getTxEventsWithIdenaIndexerApi, getMedia, getMessage, getPosterPromise, getTxWithIdenaIndexerApi, type RpcClient } from './logic/asyncUtils';
-import { decryptAESGCM, encryptAESGCM, extractPubKeyAddressFromPrivateKey, filterIndexerApiBalanceUpdates, filterTransactionsByCutoffTimestamp, getNextContract, getPostActivities, getPostActivityKey, getTextAndMediaForPost, getTimestampFromIndexerApi, isObjectEmpty, isValidLowerCaseAddress, str2bytes } from './logic/utils';
+import { type MediaItem, type Message, type Post, type Poster, type PostTips, type Tip, breakingChanges, copyMessageTx, copyPostTx, deOrphanReplyPosts, getBlockAtWithIdenaIndexerApi, getLastBlockWithIdenaIndexerApi, getNewPostLatestActivity, getNewPost, getPastTxsWithIdenaIndexerApi, getPubKeyWithIdenaIndexerApi, getPubKeyWithRpc, getRpcClient, getblockTxsWithIdenaIndexerApi, hasRetryableMediaError, hasRetryablePostMediaError, processMessage, processTip, resolveNewTextForPosts, resolveNewMediaForPosts, resolveNewTextForMessages, resolveNewMediaForMessages, saveReplyPostId, storeFileToIpfs, submitMessage, submitPost, submitSendTip, prepareMediaAttachment, IndexerRateLimitedError, getTxEventsWithIdenaIndexerApi, getMedia, getPostMedia, getMessage, getPosterPromise, getTxWithIdenaIndexerApi, type PostMediaPromise, type RpcClient } from './logic/asyncUtils';
+import { decryptAESGCM, encryptAESGCM, extractPubKeyAddressFromPrivateKey, filterIndexerApiBalanceUpdates, filterTransactionsByCutoffTimestamp, getNextContract, getPostActivities, getPostActivityKey, getInlineMediaBytes, getTextAndMediaForPost, getTimestampFromIndexerApi, isObjectEmpty, isValidLowerCaseAddress, str2bytes } from './logic/utils';
 import { createDesktopMessageCryptoClient, createDesktopRpcClient, installDesktopBootstrapListener, isEmbeddedDesktopFrame, readDesktopBootstrap, type DesktopBootstrap } from './logic/desktopBootstrap';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router';
-import { defaultProfileActivity, type BrowserStateHistorySettings, type Conversation, type EventTransaction, type MouseEventLocal, type PostActivityItem, type PostFinderTransaction, type PostMediaAttachment, type ProfileActivity, type TransactionCached } from './App.exports';
+import { defaultProfileActivity, type BrowserStateHistorySettings, type Conversation, type EventTransaction, type ModerationRequest, type MouseEventLocal, type PostActivityItem, type PostFinderTransaction, type PostMediaAttachment, type ProfileActivity, type TransactionCached } from './App.exports';
+import { AppContext, type AppContextValue } from './AppContext';
 import ModalLikesTipsComponent from './components/ModalLikesTipsComponent';
 import ModalSendTipComponent from './components/ModalSendTipComponent';
 import ModalAddMediaComponent from './components/ModalAddMediaComponent';
@@ -25,6 +26,8 @@ import DesktopNavigation from './components/DesktopNavigation';
 import { getDirectDeliverySendError, parseDirectDelivery } from './logic/directDelivery';
 import ScanBlocksComponent from './components/ScanBlocksComponent';
 import ScrollToTopButtonComponent from './components/ScrollToTopButtonComponent';
+import { getMediaKind, getMediaNoun, MAX_POST_MEDIA_ITEMS } from './logic/media';
+import { estimatePostCost, type PostCost } from './logic/postCost';
 import { loadPostsCache } from './logic/postsStore';
 import { loadTipsCache } from './logic/tipsStore';
 import { loadMessagesCache } from './logic/messagesStore';
@@ -36,6 +39,13 @@ import { defaultWebAppUrl, normalizeWebAppUrl } from './logic/webAppUrl';
 import { cacheIgnore, loadIgnoresCache, type IgnoreItem } from './logic/ignoreStore';
 import { addBlocksCapturedRange, clearBlocksCapturedRange, getBlocksCapturedRange, getBlocksCapturedRangeOverlapping } from './logic/blocksCapturedStore';
 import { BLOCKS_CAPTURED_RANGE_STORE, getDb, IGNORES_STORE, MESSAGES_STORE, POSTERS_STORE, POSTS_STORE, TIPS_STORE } from './logic/db';
+import { getModeratorRole, getPostHiddenStatus, getVouchesGiven, moderationConfig, type ModeratorRole } from './logic/moderation';
+import { sendModerationCall, type PreparedModerationCall } from './logic/moderationActions';
+import { checkWitnesses, forgetOtherVerification, readWitnessVerification } from './logic/moderatorVerification';
+import { loadModeration, pruneConfirmedTransactions, refreshModerationEpoch, syncModeration, syncModerationReports } from './logic/moderationSync';
+import { countNewReportGroups } from './logic/moderationReports';
+import ModalModerationComponent from './components/ModalModerationComponent';
+import ModalVerifyModeratorComponent from './components/ModalVerifyModeratorComponent';
 
 const socialBaseUrl = new URL('./', window.location.href);
 const officialIndexerApiUrl = 'https://api.idena.io';
@@ -70,9 +80,16 @@ const SCAN_PAST_POSTS_TTL = 1 * 60;
 const INDEXER_API_ITEMS_LIMIT = 20;
 const SET_NEW_POSTS_ADDED_DELAY = 20;
 const SUBMITTING_POST_INTERVAL = 2000;
-const MAX_POST_MEDIA_BYTES = 1024 * 1024;
+const MODERATION_RETRY_MS = 10_000;
+const MAX_POST_MEDIA_BYTES = 900_000;
 const MAX_POST_MEDIA_BYTES_WEBAPP = 1024 * 5;
 const contentCacheScopeKey = 'idena.social.content-cache-scope.v1';
+const MAX_PICKED_MEDIA_BYTES = 10_000_000;
+
+const toIndexerApiError = (error: unknown) => error instanceof IndexerRateLimitedError ? 'indexer api rate limited' : 'indexer api unavailable';
+
+const getMediaTooLargeMessage = (file: File) =>
+    `900 KB is the maximum size. This ${getMediaNoun(file.type)} is ${Math.ceil(file.size / 1000)} KB.`;
 
 const clearContentCaches = async () => {
     const db = await getDb();
@@ -204,6 +221,7 @@ function App() {
         };
     };
     const [viewOnlyNode, setViewOnlyNode] = useState<boolean>(false);
+    const [nodeKeyAddress, setNodeKeyAddress] = useState('');
     const [inputNodeApplied, setInputNodeApplied] = useState<boolean>(desktopBootstrapReady);
     const [inputPostersAddress, setInputPostersAddress] = useState<string>(initSettings.postersAddress);
     const [inputPostersAddressApplied, setInputPostersAddressApplied] = useState<boolean>(true);
@@ -265,7 +283,7 @@ function App() {
     const messageSendInFlightRef = useRef(false);
     const [inputPostDisabled, setInputPostDisabled] = useState<boolean>(false);
     const browserStateHistoryRef = useRef<Record<string, BrowserStateHistorySettings>>({});
-    const postMediaAttachmentsRef = useRef<Record<string, PostMediaAttachment | undefined>>({});
+    const postMediaAttachmentsRef = useRef<Record<string, PostMediaAttachment[] | undefined>>({});
     const copyTxHandlerEnabledRef = useRef<boolean>(true);
     const tipsRef = useRef<Record<string, Tip>>({});
     const postTipsRef = useRef<Record<string, PostTips>>({});
@@ -318,9 +336,19 @@ function App() {
     const modalAddMediaRef = useRef<string>('');
     const modalRpcMakePostRef = useRef<{ location: string, replyToPostId?: string, channelId?: string }>({ location: '' });
     const modalRpcSendMessageRef = useRef<{ location: string, recipients: string[], replyToMessageId?: string }>({ location: '', recipients: [] });
-    const modalExpandImageRef = useRef<{ image?: File, cid?: string }>({});
+    const modalExpandImageRef = useRef<{ items: MediaItem[], index: number }>({ items: [], index: 0 });
     const modalSubmitPubKeyRef = useRef<{ address: string }>({ address: '' });
-    const [mainComposerCostEstimate, setMainComposerCostEstimate] = useState<RpcPostCostEstimate | null>(null);
+    const modalModerationRef = useRef<ModerationRequest>({ kind: 'moderate', address: '' });
+    const modalLockedRef = useRef(false);
+    const closeModal = () => {
+        if (modalLockedRef.current) return;
+        if (modalOpen === 'messageFee') finishMessageFeeConfirmation(false);
+        else setModalOpen('');
+    };
+    const revealedPostIdsRef = useRef<Set<string>>(new Set());
+    const witnessVerifiedRef = useRef(false);
+    const moderatorRoleRef = useRef<ModeratorRole | undefined>(undefined);
+    const [mainComposerCostEstimate, setMainComposerCostEstimate] = useState<PostCost | null>(null);
     const [mainComposerCostEstimateError, setMainComposerCostEstimateError] = useState<string>('');
     const [mainComposerCostEstimateLoading, setMainComposerCostEstimateLoading] = useState<boolean>(false);
     const [flashNotice, setFlashNotice] = useState<FlashNotice | null>(null);
@@ -592,8 +620,10 @@ function App() {
 
             if (getCoinbaseAddrResult) {
                 setViewOnlyNode(false);
+                setNodeKeyAddress(String(getCoinbaseAddrResult));
             } else {
                 setViewOnlyNode(true);
+                setNodeKeyAddress('');
             }
 
             if (inputSendingTxs === 'rpc') {
@@ -617,6 +647,7 @@ function App() {
 
     useEffect(() => {
         let cancelled = false;
+        let moderationRetryTimer: ReturnType<typeof setTimeout> | undefined;
         cacheReadyRef.current = false;
         setCacheLoaded(false);
         setMessagesCacheLoaded(false);
@@ -626,17 +657,49 @@ function App() {
         cachedMessagesRef.current = {};
 
         if (!desktopBootstrapReady) return;
+
+        const finishAfterModerationSync = async () => {
+            if (!moderationConfig) {
+                if (!cancelled) setCacheLoaded(true);
+                return;
+            }
+            let moderationLoaded = false;
+            const attempt = async () => {
+                if (cancelled) return;
+                try {
+                    if (!moderationLoaded) {
+                        await loadModeration();
+                        moderationLoaded = true;
+                    }
+                    if (!rpcClientRef.current) throw new Error('RPC client unavailable');
+                    const [{ error }] = await Promise.all([
+                        syncModeration(indexerApiUrlRef.current),
+                        refreshModerationEpoch(rpcClientRef.current),
+                    ]);
+                    if (error) throw error;
+                    if (!cancelled) {
+                        forceUpdate();
+                        setCacheLoaded(true);
+                    }
+                } catch (error) {
+                    console.error('Moderation synchronization failed', error);
+                    if (!cancelled) moderationRetryTimer = setTimeout(attempt, MODERATION_RETRY_MS);
+                }
+            };
+            await attempt();
+        };
+
         if (!persistentCacheEnabled) {
-            setCacheLoaded(true);
             setMessagesCacheLoaded(true);
-            return;
+            void finishAfterModerationSync();
+            return () => { cancelled = true; clearTimeout(moderationRetryTimer); };
         }
 
         (async () => {
             const scope = `${appliedNodeUrl.trim().toLowerCase()}|${contractAddressCurrent.toLowerCase()}`;
             if (readLocalStorage(contentCacheScopeKey) !== scope) {
                 if (!await clearContentCaches()) {
-                    if (!cancelled) setCacheLoaded(true);
+                    if (!cancelled) void finishAfterModerationSync();
                     return;
                 }
                 writeLocalStorage(contentCacheScopeKey, scope);
@@ -650,14 +713,25 @@ function App() {
                 postersRef.current = { ...postersRef.current, ...cachedPosters };
                 cachedIgnoresRef.current = cachedIgnores;
                 cacheReadyRef.current = true;
-                setCacheLoaded(true);
+                void finishAfterModerationSync();
             }
         })().catch(() => {
-            if (!cancelled) setCacheLoaded(true);
+            if (!cancelled) void finishAfterModerationSync();
         });
 
-        return () => { cancelled = true; };
+        return () => { cancelled = true; clearTimeout(moderationRetryTimer); };
     }, [appliedNodeUrl, activeSocialContractId, desktopBootstrapReady, persistentCacheEnabled]);
+
+    // Revealed hidden posts don't stay open: navigating away hides them again.
+    useEffect(() => {
+        revealedPostIdsRef.current = new Set();
+    }, [pathname]);
+
+    // A proof made for another address doesn't carry over.
+    useEffect(() => {
+        forgetOtherVerification(postersAddress);
+        witnessVerifiedRef.current = false;
+    }, [postersAddress]);
 
     useEffect(() => {
         if (!cacheLoaded) return;
@@ -825,6 +899,78 @@ function App() {
         }
     }, [inputNodeApplied, scanningPastBlocks, initialBlock, initialBlockTimestamp, nodeAvailable, cacheLoaded]);
 
+    // Keep hidden content out of the media fetch queue. When a ban is lifted,
+    // fetch unresolved content in bounded batches without restarting a scan.
+    const resolvingUnhiddenPostsRef = useRef(false);
+    const resolveUnhiddenPostsAgainRef = useRef(false);
+    const resolveUnhiddenPosts = async () => {
+        if (resolvingUnhiddenPostsRef.current) {
+            resolveUnhiddenPostsAgainRef.current = true;
+            return;
+        }
+        resolvingUnhiddenPostsRef.current = true;
+        try {
+            do {
+                resolveUnhiddenPostsAgainRef.current = false;
+                const unresolvedPosts = Object.values(postsRef.current).filter((post) =>
+                    post?.postId && !getPostHiddenStatus(post) && ((post.message && !post.messageResolved) || (post.media && !post.mediaResolved)));
+
+                for (let start = 0; start < unresolvedPosts.length; start += INDEXER_API_ITEMS_LIMIT) {
+                    const batch = unresolvedPosts.slice(start, start + INDEXER_API_ITEMS_LIMIT);
+                    const settledTexts = await Promise.allSettled(batch.filter((post) => post.message && !post.messageResolved).map((post) => getMessage(post.postId, post.message, rpcClientRef.current!)));
+                    const settledMedia = await Promise.allSettled(batch.filter((post) => post.media && !post.mediaResolved).map((post) => getPostMedia(post.postId, post.media, post.mediaType, rpcClientRef.current!)));
+                    await resolveNewTextForPosts(settledTexts.flatMap((result) => result.status === 'fulfilled' ? [Promise.resolve(result.value)] : []), postsRef, canUseCache());
+                    await resolveNewMediaForPosts(settledMedia.flatMap((result) => result.status === 'fulfilled' ? [Promise.resolve(result.value)] : []), postsRef, canUseCache());
+                    forceUpdate();
+                }
+            } while (resolveUnhiddenPostsAgainRef.current);
+        } finally {
+            resolvingUnhiddenPostsRef.current = false;
+        }
+    };
+
+    useEffect(() => {
+        const address = postersAddress.toLowerCase();
+        if (!moderationConfig || !cacheLoaded || !rpcClientRef.current || address === zeroAddress) return;
+        const result = getPosterPromise(address, postersRef, inputFindingPastPostsRef.current === 'indexer-api', rpcClientRef.current, indexerApiUrlRef, canUseCache());
+        if (result instanceof Promise) void result.then(() => forceUpdate());
+    }, [postersAddress, cacheLoaded]);
+
+    useEffect(() => {
+        if (!moderationConfig || !cacheLoaded) return;
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const poll = async () => {
+            try {
+                if (!rpcClientRef.current) throw new Error('RPC client unavailable');
+                const [{ changed, error }, epochChanged] = await Promise.all([
+                    syncModeration(indexerApiUrlRef.current),
+                    refreshModerationEpoch(rpcClientRef.current),
+                ]);
+                if (error) throw error;
+                const pruned = pruneConfirmedTransactions();
+                if (!cancelled && (changed || epochChanged || pruned)) {
+                    forceUpdate();
+                    void resolveUnhiddenPosts();
+                }
+                if (!cancelled && await syncModerationReports(indexerApiUrlRef.current, postersAddressRef.current, !!moderatorRoleRef.current)) {
+                    forceUpdate();
+                }
+                if (!cancelled && moderatorRoleRef.current && !witnessVerifiedRef.current && !isDesktopOnchainMode &&
+                    await checkWitnesses(indexerApiUrlRef.current, postersAddressRef.current)) {
+                    witnessVerifiedRef.current = true;
+                    forceUpdate();
+                }
+            } catch (error) {
+                console.error('Moderation polling failed', error);
+            } finally {
+                if (!cancelled) timer = setTimeout(poll, POLLING_INTERVAL);
+            }
+        };
+        void poll();
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [cacheLoaded, isDesktopOnchainMode]);
+
     const handleInputSendingTxsToggle = (event: React.ChangeEvent<HTMLInputElement>) => {
         if (isDesktopOnchainMode) return;
         setInputSendingTxs(event.target.value);
@@ -899,6 +1045,10 @@ function App() {
 
         return async function postFinder() {
             if (scanGeneration !== scanGenerationRef.current) return;
+            const address = postersAddressRef.current;
+            // The backward indexer scan advances its page cursor before fetching the page's details: kept to rewind it if they fail.
+            const pageCursor = isRecurseBackwardWithIndexerApi ? { contract: pastContractAddressRef.current, continuationToken: continuationTokenRef.current } : undefined;
+
             try {
 
                 let transactions: (PostFinderTransaction & { contractAddress?: string })[] = [];
@@ -955,7 +1105,7 @@ function App() {
                     const { result: getBlockByHeightResult, error: getBlockByHeightError } = await getBlockAtWithIdenaIndexerApi(indexerApiUrl, pendingBlock!);
 
                     if (getBlockByHeightError && getBlockByHeightError?.message !== 'no data found') {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getBlockByHeightError);
                     }
 
                     if (getBlockByHeightError?.message === 'no data found') {
@@ -970,7 +1120,7 @@ function App() {
                     const { result: getblockTxsResult, error: getblockTxsError } = await getblockTxsWithIdenaIndexerApi(indexerApiUrl, pendingBlock!);
 
                     if (getblockTxsError) {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getblockTxsError);
                     }
 
                     transactions = getblockTxsResult
@@ -1018,7 +1168,7 @@ function App() {
                         const { result, continuationToken, error } = await getPastTxsWithIdenaIndexerApi(indexerApiUrl, queriedContractAddress, INDEXER_API_ITEMS_LIMIT, continuationTokenRef!.current);
 
                         if (error) {
-                            throw 'indexer api unavailable';
+                            throw toIndexerApiError(error);
                         }
 
                         const filteredBalanceUpdates = result
@@ -1127,7 +1277,7 @@ function App() {
                         transactionsWithDetailsPromises.push(promisedItem);
                     } else {
                         const promisedItem = getTxEventsWithIdenaIndexerApi(indexerApiUrl, transaction.txHash, 10).then(receipt => {
-                            const conditional = (receipt.error && (() => { throw 'indexer api unavailable'; })()) || receipt.result;
+                            const conditional = (receipt.error && (() => { throw toIndexerApiError(receipt.error); })()) || receipt.result;
                             if (!conditional) {
                                 return;
                             }
@@ -1152,7 +1302,7 @@ function App() {
 
                 const posterPromises = [];
                 const messagePromises = [];
-                const mediaPromises = [];
+                const mediaPromises: PostMediaPromise[] = [];
 
                 let transactionsAccepted: (EventTransaction | TransactionCached)[] = [];
 
@@ -1264,8 +1414,10 @@ function App() {
 
                     transactionsAccepted = [ ...transactionsAccepted, transaction ];
 
-                    const messagePromise = newPost!.message && !newPost!.messageResolved && getMessage(newPost!.postId, newPost!.message, rpcClientRef.current!);
-                    const mediaPromise = newPost!.media && !newPost!.mediaResolved && getMedia(newPost!.postId, newPost!.media, rpcClientRef.current!);
+                    // Hidden posts' text and media aren't fetched, so viewers' browsers don't download or keep them.
+                    const postHidden = !!getPostHiddenStatus(newPost!);
+                    const messagePromise = !postHidden && newPost!.message && !newPost!.messageResolved && getMessage(newPost!.postId, newPost!.message, rpcClientRef.current!);
+                    const mediaPromise = !postHidden && newPost!.media && !newPost!.mediaResolved && getPostMedia(newPost!.postId, newPost!.media, newPost!.mediaType, rpcClientRef.current!);
 
                     const posterPromise = getPosterPromise(
                         newPost!.poster,
@@ -1284,14 +1436,16 @@ function App() {
                         newLatestPosts.push(newPost!.postId);
                     }
 
-                    const newPostLatestActivity = getNewPostLatestActivity(
-                        isRecurseForward,
-                        newPost!,
-                        postsRef,
-                        postLatestActivityRef,
-                    );
+                    if (!postHidden || newPost!.postLevel === 'Post') {
+                        const newPostLatestActivity = getNewPostLatestActivity(
+                            isRecurseForward,
+                            newPost!,
+                            postsRef,
+                            postLatestActivityRef,
+                        );
 
-                    postLatestActivityRef.current = { ...postLatestActivityRef.current, ...newPostLatestActivity };
+                        postLatestActivityRef.current = { ...postLatestActivityRef.current, ...newPostLatestActivity };
+                    }
 
                     const newPosts = { [newPost!.postId]: newPost as Post };
 
@@ -1400,7 +1554,7 @@ function App() {
 
                     let newPostActivities: PostActivityItem[] = [];
 
-                    if (newPost!.poster === postersAddress.toLowerCase()) {
+                    if (newPost!.poster === address.toLowerCase()) {
                         const postTips = postTipsRef.current[newPost!.postId];
 
                         if (postTips) {
@@ -1414,13 +1568,13 @@ function App() {
                     }
 
                     if (!newPost!.orphaned) {
-                        newPostActivities = [ ...newPostActivities, ...getPostActivities(newPost!, postersAddress, postsRef) ];
+                        newPostActivities = [ ...newPostActivities, ...getPostActivities(newPost!, address, postsRef) ];
                     }
 
                     const updatedDeorphanedPostsArray = Object.keys(updatedDeorphanedPosts);
                     for (let index = 0; index < updatedDeorphanedPostsArray.length; index++) {
                         const post = updatedDeorphanedPosts[updatedDeorphanedPostsArray[index]];
-                        newPostActivities = post ? [ ...newPostActivities, ...getPostActivities(post, postersAddress, postsRef) ] : newPostActivities;
+                        newPostActivities = post ? [ ...newPostActivities, ...getPostActivities(post, address, postsRef) ] : newPostActivities;
                     }
 
                     for (const activity of newPostActivities) {
@@ -1465,7 +1619,7 @@ function App() {
                     if (!getTxError && getTxResult) {
                         lastBlockHeight = getTxResult.blockHeight;
                     } else {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getTxError);
                     }
 
                     partialPastBlockCapturedRef.current = { lastBlockHeight, lastValidTxHash: lastValidTransaction.txHash };
@@ -1508,6 +1662,11 @@ function App() {
             } catch(error) {
                 if (scanGeneration !== scanGenerationRef.current) return;
                 console.error(error);
+                if (pageCursor && (error === 'indexer api rate limited' || error === 'indexer api unavailable')) {
+                    // Refetch the same page next time instead of skipping it (already captured items are recognised).
+                    pastContractAddressRef.current = pageCursor.contract;
+                    continuationTokenRef.current = pageCursor.continuationToken;
+                }
                 if (error === 'no block') {
                     if (isRecurseForward) {
                         (recurse as RecurseForward)();
@@ -1527,6 +1686,14 @@ function App() {
                 } else if (error === 'rpc unavailable') {
                     setScanningPastBlocks(false);
                     setNodeAvailable(false);
+                } else if (error === 'indexer api rate limited') {
+                    // Still refused after fetchIndexerApi's retries: carry on, the next step waits out the indexer pause. The
+                    // backward scan has used up its time by then, so its TTL check ends it the normal way.
+                    if (isRecurseForward) {
+                        (recurse as RecurseForward)();
+                    } else {
+                        (recurse as RecurseBackward)(Math.floor(Date.now() / 1000));
+                    }
                 } else if (error === 'indexer api unavailable') {
                     setScanningPastBlocks(false);
                     setIdenaIndexerApiUrlInvalid(true);
@@ -1603,7 +1770,7 @@ function App() {
                 const newMessages = [];
 
                 while (latestMessagesQueueRef.current.length) {
-                    const firstMessage = latestMessagesQueueRef.current.shift();
+                    const firstMessage = latestMessagesQueueRef.current.shift()!;
                     const cachedTx = (firstMessage as TransactionCached).cachedItem;
 
                     const { newMessage, continued, messagePromise: processedMessagePromise } = cachedTx ? { newMessage: (cachedTx as Message), messagePromise: undefined } : await processMessage(
@@ -1632,7 +1799,7 @@ function App() {
                     }
 
                     const messagePromise = newMessage!.message && !newMessage!.messageResolved && (processedMessagePromise ?? getMessage(newMessage!.messageId, newMessage!.message, rpcClientRef.current!, newMessage!.textPassword));
-                    const mediaPromise = newMessage!.media && !newMessage!.mediaResolved && getMedia(newMessage!.messageId, newMessage!.media, rpcClientRef.current!, newMessage!.mediaPassword);
+                    const mediaPromise = newMessage!.media && !newMessage!.mediaResolved && getMedia(newMessage!.messageId, newMessage!.media, newMessage!.mediaType, rpcClientRef.current!, newMessage!.mediaPassword);
 
                     const allParticipants = [ newMessage!.sender, ...newMessage!.participants ];
 
@@ -1708,7 +1875,7 @@ function App() {
                 const conversationKeys: string[] = [];
 
                 for (let index = 0; index < newMessages.length; index++) {
-                    const newMessage = newMessages[index] as Message;
+                    const newMessage = newMessages[index]!;
 
                     const participants = newMessage.participants;
                     for (let index = 0; index < participants.length; index++) {
@@ -1754,12 +1921,13 @@ function App() {
                 });
 
             } catch (error) {
-                // do nothing
+                console.error(error);
             } finally {
                 if (scanGeneration === scanGenerationRef.current) recurse();
             }
         };
     };
+
 
     useEffect(() => {
         let intervalSubmittingPost: NodeJS.Timeout;
@@ -1778,45 +1946,42 @@ function App() {
         setInputPostDisabled(!!submittingPost || !!submittingLike || !!submittingTip || !!submittingMessage || (inputSendingTxs === 'rpc' && viewOnlyNode) || postersAddressInvalid);
     }, [submittingPost, submittingLike, submittingTip, submittingMessage, inputSendingTxs, viewOnlyNode, postersAddressInvalid]);
 
-    const setPostMediaAttachmentHandler = async (attachmentId: string, file: File, ipfsUrl?: string) => {
-        if (!supportedImageTypes.includes(file.type)) {
-            showFlashNotice('warning', 'Media format not supported.');
+    const setPostMediaAttachmentHandler = async (attachmentId: string, pickedFile: File, ipfsUrl?: string) => {
+        if (!ipfsUrl && pickedFile.size > MAX_PICKED_MEDIA_BYTES) {
+            showFlashNotice('warning', getMediaTooLargeMessage(pickedFile));
+            return;
+        }
+
+        const prepared = await prepareMediaAttachment(pickedFile, !!ipfsUrl);
+
+        if ('error' in prepared) {
+            showFlashNotice('warning', prepared.error);
+            return;
+        }
+
+        const { file } = prepared;
+        const attachments = postMediaAttachmentsRef.current[attachmentId] ?? [];
+
+        if (attachments.length >= (attachmentId.startsWith('post-') ? MAX_POST_MEDIA_ITEMS : 1)) {
+            showFlashNotice('warning', `A post holds up to ${MAX_POST_MEDIA_ITEMS} media; a message holds one.`);
             return;
         }
 
         if (inputSendingTxs === 'rpc' && file.size > MAX_POST_MEDIA_BYTES) {
-            showFlashNotice('warning', '1MB is the maximum size. This image is too large.');
+            showFlashNotice('warning', getMediaTooLargeMessage(file));
             return;
         }
 
-        if (inputSendingTxs === 'idena-app' && !ipfsUrl && file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-            showFlashNotice('warning', '5KB is the maximum size when using the Idena App. Use RPC for images of up to 1MB.');
+        if (inputSendingTxs === 'idena-app' && !ipfsUrl && getInlineMediaBytes(attachments) + file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
+            showFlashNotice('warning', `5KB${attachments.length ? ' in total' : ''} is the maximum media size when using the Idena App. Use RPC for media of up to 900 KB each.`);
             return;
         }
 
-        const newMedia = { file, ipfsUrl };
+        // Sounds go after the pictures and videos, as posts show them, so a post's media are posted in the order shown.
+        const soundsStart = attachments.findIndex((attachment) => getMediaKind(attachment.file.type) === 'audio');
+        const insertAt = getMediaKind(file.type) === 'audio' || soundsStart === -1 ? attachments.length : soundsStart;
 
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [attachmentId]: newMedia };
-    };
-
-    const estimatePostCostHandler = async (
-        inputText: string,
-        mediaFile?: File,
-    ) => {
-        if (!rpcClientRef.current || inputSendingTxs !== 'rpc') {
-            return null;
-        }
-
-        const fromAddress = postersAddressRef.current || inputPostersAddress || zeroAddress;
-
-        return estimateRpcPostCost(
-            rpcClientRef.current,
-            fromAddress,
-            activeContractAddress,
-            makePostMethod,
-            inputText,
-            mediaFile,
-        );
+        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [attachmentId]: [...attachments.slice(0, insertAt), { file, ipfsUrl }, ...attachments.slice(insertAt)] };
     };
 
     const copyPostTxHandler = async (location: string, replyToPostId?: string, channelId?: string) => {
@@ -1833,22 +1998,15 @@ function App() {
             copyTxTextElement!.innerText = 'Copying';
 
             const postTextareaElement = document.getElementById(`post-input-${location}`) as HTMLTextAreaElement;
-            const postMediaAttachment = postMediaAttachmentsRef.current[`post-${location}`];
+            const postMediaAttachments = postMediaAttachmentsRef.current[`post-${location}`] ?? [];
 
-            const postContent = await getTextAndMediaForPost(postTextareaElement, postMediaAttachment);
-            const { inputText } = postContent;
-            let { media, mediaType } = postContent;
+            const { inputText, media, mediaType } = await getTextAndMediaForPost(postTextareaElement, postMediaAttachments);
 
-            if (!inputText && !postMediaAttachment) {
+            if (!inputText && !postMediaAttachments.length) {
                 showFlashNotice('warning', 'No text or media provided.');
                 copyTxTextElement!.innerText = savedInnerText;
                 copyTxHandlerEnabledRef.current = true;
                 return;
-            }
-
-            if (postMediaAttachment?.ipfsUrl) {
-                media = [postMediaAttachment.ipfsUrl];
-                mediaType = [postMediaAttachment.file.type];
             }
 
             copyPostTx(
@@ -1877,6 +2035,61 @@ function App() {
         }
     };
 
+    // Why a post made with RPC can't send its media as chosen: stored on IPFS, or in the post itself.
+    const getRpcPostMediaError = (postMediaAttachments: PostMediaAttachment[], storeMediaIpfs?: boolean) => {
+        const tooLargeAttachment = postMediaAttachments.find((attachment) => !attachment.ipfsUrl && attachment.file.size > MAX_POST_MEDIA_BYTES);
+
+        if (storeMediaIpfs && tooLargeAttachment) {
+            return getMediaTooLargeMessage(tooLargeAttachment.file);
+        }
+
+        if (!storeMediaIpfs && getInlineMediaBytes(postMediaAttachments) > MAX_POST_MEDIA_BYTES_WEBAPP) {
+            return `5KB${postMediaAttachments.length > 1 ? ' in total' : ''} is the maximum media size when storing on the blockchain. Store media on IPFS instead.`;
+        }
+    };
+
+    // What submitPostHandler would send for this composer, estimated without sending anything (RPC only).
+    const estimatePostCostHandler = async (location: string, replyToPostId: string | undefined, channelId: string | undefined, storeTextIpfs: boolean, storeMediaIpfs: boolean) => {
+        if (!rpcClientRef.current || inputSendingTxs !== 'rpc') {
+            throw new Error('RPC is unavailable for estimating the post.');
+        }
+        const text = (document.getElementById(`post-input-${location}`) as HTMLTextAreaElement | null)?.value ?? '';
+        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${location}`] ?? [];
+
+        if (!text && !postMediaAttachments.length) {
+            throw new Error('No text or media provided.');
+        }
+
+        const mediaError = getRpcPostMediaError(postMediaAttachments, storeMediaIpfs);
+
+        if (mediaError) {
+            throw new Error(mediaError);
+        }
+
+        return estimatePostCost(rpcClientRef.current!, {
+            from: postersAddress,
+            contract: activeContractAddress,
+            method: makePostMethod,
+            text,
+            storeText: storeTextIpfs,
+            attachments: postMediaAttachments,
+            storeMedia: storeMediaIpfs,
+            replyToPostId: normalizePostIdForActiveContract(replyToPostId),
+            channelId: normalizeChannelIdForActiveContract(channelId),
+        });
+    };
+
+    // With RPC, the node's dry run can refuse a call before anything is sent.
+    const reportIfNotSent = (what: string, result: { error?: unknown }) => {
+        if (!result.error) return false;
+        const error = result.error;
+        const detail = typeof error === 'string' ? error : error instanceof Error ? error.message
+            : typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message
+                : String(error);
+        showFlashNotice('error', `${what} was not sent: ${detail}`);
+        return true;
+    };
+
     const submitPostHandler = async (location: string, replyToPostId?: string, channelId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => {
         if (!nodeAvailable) {
             showFlashNotice('error', 'Node unavailable, cannot post.');
@@ -1884,12 +2097,20 @@ function App() {
         }
 
         const postTextareaElement = document.getElementById(`post-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current[`post-${location}`];
+        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${location}`] ?? [];
 
-        let { inputText, media, mediaType } = await getTextAndMediaForPost(postTextareaElement, postMediaAttachment);
+        const { inputText: textareaText, media, mediaType } = await getTextAndMediaForPost(postTextareaElement, postMediaAttachments);
+        let inputText = textareaText;
 
-        if (!inputText && !postMediaAttachment) {
+        if (!inputText && !postMediaAttachments.length) {
             showFlashNotice('warning', 'No text or media provided.');
+            return;
+        }
+
+        const mediaError = inputSendingTxs === 'rpc' ? getRpcPostMediaError(postMediaAttachments, storeMediaIpfs) : undefined;
+
+        if (mediaError) {
+            showFlashNotice('warning', mediaError);
             return;
         }
 
@@ -1905,43 +2126,46 @@ function App() {
             inputText = cidAddress;
         }
 
-        if (inputSendingTxs === 'rpc' && postMediaAttachment && !postMediaAttachment.ipfsUrl) {
-            if (storeMediaIpfs) {
-                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) {
-                    showFlashNotice('warning', '1MB is the maximum size. This image is too large.');
-                    return;
+        if (inputSendingTxs === 'rpc' && storeMediaIpfs) {
+            // One storeToIpfs transaction per media; media[index] is its attachment's.
+            for (let index = 0; index < postMediaAttachments.length; index++) {
+                const { file, ipfsUrl } = postMediaAttachments[index];
+
+                if (ipfsUrl) {
+                    continue;
                 }
 
-                const fileBytes = new Uint8Array(await postMediaAttachment.file.arrayBuffer());
+                const fileBytes = new Uint8Array(await file.arrayBuffer());
 
                 const cidAddress = await storeFileToIpfs(rpcClientRef.current!, fileBytes, postersAddressRef.current);
 
                 if (!cidAddress) {
-                    showFlashNotice('error', 'Failed to store the media on IPFS. You may have insufficient iDNA.');
+                    showFlashNotice('error', 'Failed to store media on IPFS. You may have insufficient iDNA.');
                     return;
                 }
 
-                media = [cidAddress];
-                mediaType = [postMediaAttachment.file.type];
-            } else {
-                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-                    showFlashNotice('warning', '5KB is the maximum size when storing on the blockchain. Store image on IPFS instead.');
-                    return;
-                }
+                media[index] = cidAddress;
             }
         }
 
-        if (postMediaAttachment?.ipfsUrl) {
-            media = [postMediaAttachment.ipfsUrl];
-            mediaType = [postMediaAttachment.file.type];
-        }
-
-        postTextareaElement.value = '';
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`post-${location}`]: undefined };
-
         setSubmittingPost(location);
 
-        await submitPost(postersAddress, activeContractAddress, makePostMethod, inputText, media, mediaType, normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        try {
+            const result = await submitPost(postersAddress, activeContractAddress, makePostMethod, inputText, media, mediaType, normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+            if (reportIfNotSent('Post', result)) {
+                setSubmittingPost('');
+                return;
+            }
+            if (postTextareaElement.value === textareaText) postTextareaElement.value = '';
+            if (postMediaAttachmentsRef.current[`post-${location}`] === postMediaAttachments) {
+                postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`post-${location}`]: undefined };
+            }
+            setMainComposerCostEstimate(null);
+            setMainComposerCostEstimateError('');
+        } catch (error) {
+            setSubmittingPost('');
+            showFlashNotice('error', `Post was not sent: ${error instanceof Error ? error.message : String(error)}`);
+        }
     };
 
     const submitLikeHandler = async (emoji: string, location: string, replyToPostId?: string, channelId?: string) => {
@@ -1952,7 +2176,12 @@ function App() {
 
         setSubmittingLike(location);
 
-        await submitPost(postersAddress, activeContractAddress, makePostMethod, emoji, [], [], normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        try {
+            if (reportIfNotSent('Like', await submitPost(postersAddress, activeContractAddress, makePostMethod, emoji, [], [], normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl))) setSubmittingLike('');
+        } catch (error) {
+            setSubmittingLike('');
+            showFlashNotice('error', `Like was not sent: ${error instanceof Error ? error.message : String(error)}`);
+        }
     };
 
     const submitSendTipHandler = async (location: string, tipToPostId: string, tipAmount: string) => {
@@ -1963,7 +2192,12 @@ function App() {
 
         setSubmittingTip(location);
 
-        await submitSendTip(postersAddress, activeContractAddress, sendTipMethod, normalizePostIdForActiveContract(tipToPostId) || '', tipAmount, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        try {
+            if (reportIfNotSent('Tip', await submitSendTip(postersAddress, activeContractAddress, sendTipMethod, normalizePostIdForActiveContract(tipToPostId) || '', tipAmount, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl))) setSubmittingTip('');
+        } catch (error) {
+            setSubmittingTip('');
+            showFlashNotice('error', `Tip was not sent: ${error instanceof Error ? error.message : String(error)}`);
+        }
     };
 
     const encryptDirectMessage = async (rawMessage: string, recipientPublicKey: string) => {
@@ -2023,97 +2257,69 @@ function App() {
 
     const copyMessageTxHandler = async (location: string, recipients: string[], replyToMessageId?: string) => {
         if (!nodeAvailable) {
-            alert('Node unavailable, cannot message!');
+            showFlashNotice('error', 'Node unavailable, cannot copy.');
             return;
         }
 
         if (messageSettingsInvalid) {
-            alert('Messaging encryption is unavailable. Open Settings for details.');
+            showFlashNotice('error', 'Messaging encryption is unavailable. Open Settings for details.');
             return;
         }
 
         const messageTextareaElement = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current['message-' + location];
+        const postMediaAttachments = postMediaAttachmentsRef.current['message-' + location] ?? [];
         const originalText = messageTextareaElement.value;
         const directDelivery = parseDirectDelivery(originalText);
-        const deliveryError = getDirectDeliverySendError(originalText, postersAddress, postersAddressRef.current, recipients, !!postMediaAttachment);
+        const deliveryError = getDirectDeliverySendError(originalText, postersAddress, postersAddressRef.current, recipients, postMediaAttachments.length > 0);
         if (deliveryError) {
-            alert(deliveryError);
+            showFlashNotice('error', deliveryError);
             return;
         }
 
         const copyTxTextElement = document.getElementById(`message-copytx-${location}`) as HTMLElement;
         const savedInnerText = copyTxTextElement!.innerText;
-
-        if (copyTxHandlerEnabledRef.current) {
-            copyTxHandlerEnabledRef.current = false;
-            copyTxTextElement!.innerText = 'Copying';
-
-            const messageContent = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachment);
-            const { inputText } = messageContent;
-            let { media, mediaType } = messageContent;
-
-            if (!inputText && !postMediaAttachment) {
-                alert('No text or media provided!');
-                copyTxTextElement!.innerText = savedInnerText;
-                copyTxHandlerEnabledRef.current = true;
+        if (!copyTxHandlerEnabledRef.current) return;
+        copyTxHandlerEnabledRef.current = false;
+        copyTxTextElement.innerText = 'Copying';
+        try {
+            const { inputText, media, mediaType } = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachments);
+            if (!inputText && !postMediaAttachments.length) {
+                showFlashNotice('warning', 'No text or media provided.');
                 return;
             }
 
             const textPassword = '';
             const mediaPassword = '';
-
-            if (postMediaAttachment?.ipfsUrl) {
-                media = [postMediaAttachment.ipfsUrl];
-                mediaType = [postMediaAttachment.file.type];
-            }
-
             // [participants, channelId, message, textPassword (AES-GCM encryption), replyToMessageId, media, mediaType, mediaPassword (AES-GCM encryption), tags]
             const rawMessage = JSON.stringify([[postersAddress.toLowerCase(), ...recipients], '', inputText, textPassword, replyToMessageId ?? '', media, mediaType, mediaPassword, []]);
             const rawMessageHash = keccak256(rawMessage);
-
-            let message: string[];
-            try {
-                message = await encryptMessageForRecipients(rawMessage, recipients);
-            } catch (error) {
-                alert(`Unable to encrypt message: ${error instanceof Error ? error.message : 'unknown error'}`);
-                copyTxTextElement!.innerText = savedInnerText;
-                copyTxHandlerEnabledRef.current = true;
-                return;
-            }
+            const message = await encryptMessageForRecipients(rawMessage, recipients);
 
             if (directDelivery) {
-                const currentError = getDirectDeliverySendError(messageTextareaElement.value, postersAddress, postersAddressRef.current, recipients, !!postMediaAttachmentsRef.current['message-' + location]);
+                const currentError = getDirectDeliverySendError(messageTextareaElement.value, postersAddress, postersAddressRef.current, recipients, (postMediaAttachmentsRef.current['message-' + location]?.length ?? 0) > 0);
                 if (messageTextareaElement.value !== originalText || currentError) {
-                    alert(currentError || 'Flip delivery draft changed while preparing the transaction.');
-                    copyTxTextElement!.innerText = savedInnerText;
-                    copyTxHandlerEnabledRef.current = true;
+                    showFlashNotice('error', currentError || 'Flip delivery draft changed while preparing the transaction.');
                     return;
                 }
             }
 
-            messageTextareaElement.value = '';
-
-            copyMessageTx(
+            const result = await copyMessageTx(
                 postersAddress,
                 contractAddressCurrent,
                 sendMessageMethod,
                 message,
                 rawMessageHash,
                 rpcClientRef.current!,
-            ).then((res) => {
-
-                if (res?.success) {
-                    copyTxTextElement!.innerText = 'Copied ✅';
-                } else {
-                    copyTxTextElement!.innerText = 'Copied ❌';
-                }
-
-                setTimeout(() => {
-                    copyTxTextElement!.innerText = savedInnerText;
-                    copyTxHandlerEnabledRef.current = true;
-                }, 1000);
-            });
+            );
+            copyTxTextElement.innerText = result?.success ? 'Copied ✅' : 'Copied ❌';
+        } catch (error) {
+            copyTxTextElement.innerText = 'Copied ❌';
+            showFlashNotice('error', `Message transaction could not be copied: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setTimeout(() => {
+                copyTxTextElement.innerText = savedInnerText;
+                copyTxHandlerEnabledRef.current = true;
+            }, 1000);
         }
     };
 
@@ -2128,9 +2334,11 @@ function App() {
             return;
         }
         const messageTextareaElement = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current[`message-${location}`];
+        // A message holds one media even though post composers may hold several.
+        const postMediaAttachments = postMediaAttachmentsRef.current[`message-${location}`] ?? [];
+        const postMediaAttachment = postMediaAttachments[0];
         const originalText = messageTextareaElement.value;
-        const initial = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachment);
+        const initial = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachments);
         if (!initial.inputText && !postMediaAttachment) {
             showFlashNotice('error', 'No text or media provided.');
             return;
@@ -2149,7 +2357,7 @@ function App() {
                 postersAddress,
                 postersAddressRef.current,
                 recipients,
-                !!postMediaAttachmentsRef.current[`message-${location}`],
+                (postMediaAttachmentsRef.current[`message-${location}`]?.length ?? 0) > 0,
             );
             if (currentError) throw new Error(currentError);
         };
@@ -2183,7 +2391,7 @@ function App() {
                 }
                 if (inputSendingTxs === 'rpc' && postMediaAttachment && !postMediaAttachment.ipfsUrl) {
                     if (storeMediaIpfs) {
-                        if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) throw new Error('1MB is the maximum image size.');
+                        if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) throw new Error('900 KB is the maximum media size.');
                         const rawSecretKey = crypto.getRandomValues(new Uint8Array(32));
                         // @ts-ignore: Uint8Array.toBase64 not recognized yet
                         mediaPassword = rawSecretKey.toBase64();
@@ -2193,7 +2401,7 @@ function App() {
                         media = [`ipfs://${cid}`];
                         mediaType = [postMediaAttachment.file.type];
                     } else if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-                        throw new Error('5KB is the maximum image size on the blockchain. Store the image on IPFS instead.');
+                        throw new Error('5 KB is the maximum media size on the blockchain. Store the media on IPFS instead.');
                     }
                 }
                 if (postMediaAttachment?.ipfsUrl) {
@@ -2219,10 +2427,11 @@ function App() {
             } else {
                 const prepared = await prepare();
                 assertCurrentDirectDelivery();
-                await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, prepared.message, prepared.messageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+                const result = await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, prepared.message, prepared.messageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+                if (typeof result === 'object' && result && reportIfNotSent('Message', result)) return;
             }
             if (messageTextareaElement.value === originalText) messageTextareaElement.value = '';
-            if (postMediaAttachmentsRef.current[`message-${location}`] === postMediaAttachment) {
+            if (postMediaAttachmentsRef.current[`message-${location}`] === postMediaAttachments) {
                 postMediaAttachmentsRef.current = {...postMediaAttachmentsRef.current, [`message-${location}`]: undefined};
             }
             if (inputSendingTxs === 'rpc') {
@@ -2265,7 +2474,8 @@ function App() {
         setSubmittingLike(replyToMessageId);
 
         try {
-            await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, message, rawMessageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+            const result = await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, message, rawMessageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+            if (typeof result === 'object' && reportIfNotSent('Message reaction', result)) setSubmittingLike('');
         } catch (error) {
             setSubmittingLike('');
             showFlashNotice('error', `Message reaction was not sent: ${error instanceof Error ? error.message : 'unknown error'}`);
@@ -2365,9 +2575,10 @@ function App() {
         setModalOpen('rpcSendMessage');
     };
 
-    const handleExpandImageModal = (e: MouseEventLocal, image: File, cid?: string) => {
+    // items are all of a post's media; the modal pages through its pictures, starting at items[index].
+    const handleExpandImageModal = (e: MouseEventLocal, items: MediaItem[], index: number) => {
         e.stopPropagation();
-        modalExpandImageRef.current = { image, cid };
+        modalExpandImageRef.current = { items, index };
         setModalOpen('expandImage');
     };
 
@@ -2380,6 +2591,74 @@ function App() {
     const handleOpenEditProfileModal = (e: MouseEventLocal) => {
         e.stopPropagation();
         if (rpcClientRef.current && !inputPostDisabled) setModalOpen('editProfile');
+    };
+
+    const handleOpenModerationSheet = (e: MouseEventLocal | undefined, request: ModerationRequest) => {
+        e?.stopPropagation();
+        modalModerationRef.current = request;
+        setModalOpen('moderation');
+    };
+
+    const sendModerationCallHandler = (prepared: PreparedModerationCall) => {
+        return sendModerationCall(rpcClientRef.current!, postersAddress, prepared, inputSendingTxs, callbackUrl, webAppUrl);
+    };
+
+    const moderationChangedHandler = () => {
+        forceUpdate();
+        resolveUnhiddenPosts();
+    };
+
+    const handleOpenVerifyModal = () => {
+        setModalOpen('verifyModerator');
+    };
+
+    const revealPostHandler = async (postId: string) => {
+        if (!moderatorVerified) {
+            handleOpenVerifyModal();
+            return;
+        }
+
+        revealedPostIdsRef.current = new Set(revealedPostIdsRef.current).add(postId);
+        forceUpdate();
+
+        const post = postsRef.current[postId];
+        if (!post) return;
+
+        try {
+            const [text, media] = await Promise.all([
+                post.message && !post.messageResolved ? getMessage(post.postId, post.message, rpcClientRef.current!) : undefined,
+                post.media && !post.mediaResolved ? getPostMedia(post.postId, post.media, post.mediaType, rpcClientRef.current!) : undefined,
+            ]);
+            if (!text && !media) return;
+
+            postsRef.current = {
+                ...postsRef.current,
+                [postId]: {
+                    ...postsRef.current[postId],
+                    ...(text && { message: text.message, messageResolved: true }),
+                    ...(media && { mediaItems: media.mediaItems, mediaResolved: true }),
+                },
+            };
+            forceUpdate();
+        } catch (error) {
+            console.error(error);
+        }
+    };
+
+    const concealPostHandler = (postId: string) => {
+        const revealed = new Set(revealedPostIdsRef.current);
+        revealed.delete(postId);
+        revealedPostIdsRef.current = revealed;
+        forceUpdate();
+    };
+
+    const reportsSeenHandler = () => {
+        forceUpdate();
+    };
+
+    const getProfileActivityPostIds = (address: string) => {
+        const profileActivity = profileActivityRef.current[address] ?? defaultProfileActivity;
+        return [...profileActivity.posts, ...profileActivity.replies, ...profileActivity.comments];
     };
 
     const sendProfileCallHandler = (prepared: PreparedProfileCall) => {
@@ -2399,17 +2678,22 @@ function App() {
 
     const retryPostMediaHandler = async (postId: string) => {
         const post = postsRef.current[postId];
-        if (!post || !rpcClientRef.current || !hasRetryableMediaError(post)) return false;
-        await resolveNewMediaForPosts([getMedia(postId, post.media, rpcClientRef.current)], postsRef, canUseCache());
+
+        if (!post || !rpcClientRef.current || !hasRetryablePostMediaError(post)) {
+            return false;
+        }
+
+        await resolveNewMediaForPosts([getPostMedia(postId, post.media, post.mediaType, rpcClientRef.current)], postsRef, canUseCache());
         forceUpdate();
-        return !hasRetryableMediaError(postsRef.current[postId]);
+
+        return !hasRetryablePostMediaError(postsRef.current[postId]);
     };
 
     const retryMessageMediaHandler = async (messageId: string) => {
         const message = messagesRef.current[messageId];
         if (!message || !rpcClientRef.current || !hasRetryableMediaError(message)) return false;
         await resolveNewMediaForMessages(
-            [getMedia(messageId, message.media, rpcClientRef.current, message.mediaPassword)],
+            [getMedia(messageId, message.media, message.mediaType, rpcClientRef.current, message.mediaPassword)],
             postersAddress,
             encryptedPrivateKey,
             password,
@@ -2420,8 +2704,21 @@ function App() {
         return !hasRetryableMediaError(messagesRef.current[messageId]);
     };
 
-    const addMediaHandler = async (attachmentId: string, file: File, ipfsUrl?: string) => {
-        await setPostMediaAttachmentHandler(attachmentId, file, ipfsUrl);
+    // A post holds up to MAX_POST_MEDIA_ITEMS media, a message one.
+    const getFreeMediaSlots = (attachmentId: string) =>
+        (attachmentId.startsWith('post-') ? MAX_POST_MEDIA_ITEMS : 1) - (postMediaAttachmentsRef.current[attachmentId]?.length ?? 0);
+
+    const addMediaHandler = async (attachmentId: string, files: File[], ipfsUrl?: string) => {
+        const freeSlots = Math.max(getFreeMediaSlots(attachmentId), 0);
+
+        if (files.length > freeSlots) {
+            alert(`A post holds up to ${MAX_POST_MEDIA_ITEMS} media${freeSlots ? `, so only the first ${freeSlots} selected will be added` : ''}.`);
+        }
+
+        for (const file of files.slice(0, freeSlots)) {
+            await setPostMediaAttachmentHandler(attachmentId, file, ipfsUrl);
+        }
+
         forceUpdate();
     };
 
@@ -2485,7 +2782,26 @@ function App() {
         window.location.reload();
     };
 
-    return (
+    const moderatorAddress = postersAddress.toLowerCase();
+    const moderatorRole = getModeratorRole(moderatorAddress, postersRef.current[moderatorAddress]?.stake);
+    const moderatorVerified = !!moderatorRole && (
+        (inputSendingTxs === 'idena-app' && !credentialsInvalid) ||
+        (inputSendingTxs === 'rpc' && !viewOnlyNode && nodeKeyAddress.toLowerCase() === moderatorAddress) ||
+        (!isDesktopOnchainMode && !!readWitnessVerification(moderatorAddress))
+    );
+    const showModeration = !!moderatorRole || (!!moderationConfig && getVouchesGiven(moderatorAddress).length > 0);
+    const newReportGroups = moderatorRole ? countNewReportGroups(moderatorAddress, postsRef.current) : 0;
+    useEffect(() => { moderatorRoleRef.current = moderatorRole; }, [moderatorRole]);
+
+    const appContextValue: AppContextValue = {
+        postersAddress, postsRef, postersRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef,
+        rpcClientRef, findPostsWithRef: inputFindingPastPostsRef, indexerApiUrlRef,
+        moderatorRole, moderatorVerified, revealedPostIdsRef, handleOpenModerationSheet,
+        handleOpenVerifyModal, revealPostHandler, concealPostHandler,
+        getProfileActivityPostIds, reportsSeenHandler,
+    };
+
+    const mainContent = (
         <main
             className={`mx-auto flex h-full w-full ${isDesktopOnchainMode ? 'max-w-none flex-col px-4 py-3' : 'max-w-[1880px] flex-row justify-center gap-4 px-4 py-3'}`}
             style={isDesktopOnchainMode ? { width: '100%', maxWidth: '100%' } : undefined}
@@ -2496,7 +2812,7 @@ function App() {
                         <div className="text-[28px] mb-3">
                             <Link to="/">idena.social</Link>
                         </div>
-                        <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} variant="sidebar" />
+                        <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} variant="sidebar" />
                         <div className="mb-4" />
                         <div className="mb-4 text-[14px]">
                             <div className="flex flex-col">
@@ -2516,7 +2832,7 @@ function App() {
                             </div>
                             {isDesktopOnchainMode && (
                                 <p className="ml-14 mt-1 text-[11px] text-ink-muted">
-                                Embedded in idena-desktop. Uses your current node settings and defaults to on-chain RPC only.
+                            Embedded in idena-desktop. Uses your current node settings and defaults to on-chain RPC only.
                                 </p>
                             )}
                         </div>
@@ -2558,15 +2874,15 @@ function App() {
                                 <label htmlFor="notUseFindPastBlocksWithTxsApi" className="flex-none text-right">Use official Idena indexer fallback</label>
                                 <span
                                     className="mt-[1px] text-[11px] text-ink-muted hover:cursor-help"
-                                    title="This option only helps read older history. It calls the official Idena indexer at https://api.idena.io when your own node RPC does not return enough past posts. Posting, liking, tipping and image uploads still use your own node RPC."
+                                    title="This option only helps read older history. It calls the official Idena indexer at https://api.idena.io when your own node RPC does not return enough past posts. Posting, liking, tipping and media uploads still use your own node RPC."
                                 >
-                                ⓘ
+                            ⓘ
                                 </span>
                             </div>
                             {isDesktopOnchainMode && inputFindingPastPosts === 'indexer-api' && (
                                 <div className="flex flex-col ml-5 text-[14px]">
                                     <p className="text-[11px] text-ink-muted">
-                                    Official fallback reader:
+                                Official fallback reader:
                                     </p>
                                     <input
                                         className="flex-1 mb-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted"
@@ -2575,7 +2891,7 @@ function App() {
                                         readOnly={true}
                                     />
                                     <p className="text-[11px] text-ink-muted">
-                                    Read-only fallback for older posts. Posting still uses your node RPC.
+                                Read-only fallback for older posts. Posting still uses your node RPC.
                                     </p>
                                 </div>
                             )}
@@ -2610,7 +2926,7 @@ function App() {
                     style={isDesktopOnchainMode ? { width: '100%', maxWidth: '1480px' } : undefined}
                 >
                     {isDesktopOnchainMode && (
-                        <DesktopNavigation messagesReady={hostMessageCryptoEnabled && !messageSettingsInvalid} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} />
+                        <DesktopNavigation messagesReady={hostMessageCryptoEnabled && !messageSettingsInvalid} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} />
                     )}
                     {!isDesktopOnchainMode && (
                         <div className="lg:hidden mb-3">
@@ -2629,7 +2945,7 @@ function App() {
                             </div>
                             {mobileMenuOpen && (
                                 <div className="mt-2 mb-4">
-                                    <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} variant="sidebar" />
+                                    <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} variant="sidebar" />
                                 </div>
                             )}
                         </div>
@@ -2651,7 +2967,7 @@ function App() {
                                 className="cursor-pointer text-[12px] font-semibold uppercase tracking-wide text-inherit opacity-80 hover:opacity-100"
                                 onClick={clearFlashNotice}
                             >
-                            Dismiss
+                        Dismiss
                             </button>
                         </div>
                     )}
@@ -2666,7 +2982,7 @@ function App() {
                                 target="_blank"
                                 rel="noopener noreferrer"
                             >
-                            scan
+                        scan
                             </a>
                             <button
                                 className="rounded-sm bg-surface px-2 py-1 text-[12px] hover:bg-surface-hover"
@@ -2677,13 +2993,13 @@ function App() {
                         </div>
                         {activeSocialContract.legacy && (
                             <p className="mt-2 text-[12px]">
-                            Legacy target is active. Posts, likes, tips, copied transactions, and fee estimates go to this old contract until you switch back to the current contract.
+                        Legacy target is active. Posts, likes, tips, copied transactions, and fee estimates go to this old contract until you switch back to the current contract.
                             </p>
                         )}
                         {advancedContractControlsOpen && (
                             <div className="mt-3 border-t border-line pt-3">
                                 <p className="text-[12px] text-ink-muted">
-                                Use this only when you deliberately want to call an old idena.social contract. Old contracts can have different behavior and may not be where normal users expect new posts.
+                            Use this only when you deliberately want to call an old idena.social contract. Old contracts can have different behavior and may not be where normal users expect new posts.
                                 </p>
                                 <label className="mt-2 flex items-start gap-2 text-[12px]">
                                     <input
@@ -2710,13 +3026,15 @@ function App() {
                                         className="rounded-sm bg-surface px-3 py-1 text-[12px] hover:bg-surface-hover"
                                         onClick={handleApplySocialContract}
                                     >
-                                    Apply contract target
+                                Apply contract target
                                     </button>
                                 </div>
                             </div>
                         )}
                     </div>
-                    <Outlet
+                    {!cacheLoaded && pathname !== '/settings' ? (
+                        <p className="px-4 py-6 text-[14px] text-ink-muted" role="status">Synchronizing moderation history before showing social content. Retrying if the indexer is unavailable.</p>
+                    ) : <Outlet
                         context={{
                             inputNodeApplied,
                             inputNodeUrl,
@@ -2822,8 +3140,8 @@ function App() {
                             messageReadStatusRef,
                             unreadMessagesThisVisitRef,
                         }}
-                    />
-                    {pathname !== '/settings' && (
+                    />}
+                    {cacheLoaded && pathname !== '/settings' && (
                         <div className="mb-5">
                             <ScanBlocksComponent
                                 currentBlockCaptured={currentBlockCaptured}
@@ -2836,7 +3154,7 @@ function App() {
                             />
                         </div>
                     )}
-                    {pathname !== '/settings' && (
+                    {cacheLoaded && pathname !== '/settings' && (
                         <div className="sticky bottom-4 text-right">
                             <ScrollToTopButtonComponent />
                         </div>
@@ -2846,11 +3164,11 @@ function App() {
             <div onClick={(e) => e.stopPropagation()}>
                 <Modal
                     isOpen={!!modalOpen} 
-                    onRequestClose={() => finishMessageFeeConfirmation(false)}
+                    onRequestClose={closeModal}
                     overlayClassName={modalClassNames.overlay}
                     className={modalClassNames.content}
                 >
-                    <button type="button" aria-label="Close" title="Close" className="sticky top-2 z-10 mt-2 ml-2 -mb-11 flex size-9 cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={() => finishMessageFeeConfirmation(false)}><CloseIcon className="size-5" /></button>
+                    <button type="button" aria-label="Close" title="Close" className="sticky top-2 z-10 mt-2 ml-2 -mb-11 flex size-9 cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={closeModal}><CloseIcon className="size-5" /></button>
                     {modalOpen === 'messageFee'  && messageFeeQuote && (
                         <div className="w-full sm:w-[500px] px-3 text-center">
                             <p className="mb-2">Confirm message fee</p>
@@ -2862,16 +3180,43 @@ function App() {
                     {modalOpen === 'likes' && <ModalLikesTipsComponent heading={'Likes'} modalItemsRef={modalLikePostsRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'tips' && <ModalLikesTipsComponent heading={'Tips'} modalItemsRef={modalTipsRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'sendTip' && <ModalSendTipComponent modalSendTipRef={modalSendTipRef} idenaWalletBalance={idenaWalletBalance} submitSendTipHandler={submitSendTipHandler} closeModal={() => setModalOpen('')} />}
-                    {modalOpen === 'addMedia' && <ModalAddMediaComponent modalAddMediaRef={modalAddMediaRef} addMediaHandler={addMediaHandler} rpcClient={rpcClientRef.current!} postersAddress={postersAddress} makePostsWith={inputSendingTxs} closeModal={() => setModalOpen('')} />}
-                    {modalOpen === 'rpcMakePost' && <ModalRpcMakePostComponent modalRpcMakePostRef={modalRpcMakePostRef} submitPostHandler={submitPostHandler} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'addMedia' && <ModalAddMediaComponent modalAddMediaRef={modalAddMediaRef} freeSlots={getFreeMediaSlots(modalAddMediaRef.current)} addMediaHandler={addMediaHandler} rpcClient={rpcClientRef.current!} postersAddress={postersAddress} makePostsWith={inputSendingTxs} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'rpcMakePost' && <ModalRpcMakePostComponent modalRpcMakePostRef={modalRpcMakePostRef} estimatePostCostHandler={estimatePostCostHandler} submitPostHandler={submitPostHandler} postersAddress={postersAddress} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'rpcSendMessage' && <ModalRpcSendMessageComponent modalRpcSendMessageRef={modalRpcSendMessageRef} submitMessageHandler={submitMessageHandler} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'expandImage' && <ModalExpandImageComponent modalExpandImageRef={modalExpandImageRef} />}
                     {modalOpen === 'submitPubKey' && <ModalSubmitPubKeyComponent modalSubmitPubkeyRef={modalSubmitPubKeyRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'moderation' && rpcClientRef.current && <ModalModerationComponent
+                        request={modalModerationRef.current}
+                        rpcClient={rpcClientRef.current}
+                        postersAddress={postersAddress}
+                        makePostsWith={inputSendingTxs}
+                        useIndexer={inputFindingPastPostsRef.current === 'indexer-api'}
+                        indexerApiUrlRef={indexerApiUrlRef}
+                        postersRef={postersRef}
+                        postsRef={postsRef}
+                        profileActivityPostIds={getProfileActivityPostIds}
+                        moderatorRole={moderatorRole}
+                        sendModerationCallHandler={sendModerationCallHandler}
+                        moderationChangedHandler={moderationChangedHandler}
+                        closeModal={closeModal}
+                        lockModal={(locked) => { modalLockedRef.current = locked; }}
+                    />}
+                    {modalOpen === 'verifyModerator' && rpcClientRef.current && <ModalVerifyModeratorComponent
+                        rpcClient={rpcClientRef.current}
+                        postersAddress={postersAddress}
+                        makePostsWith={inputSendingTxs}
+                        webAppUrl={webAppUrl}
+                        callbackUrl={callbackUrl}
+                        indexerApiUrlRef={indexerApiUrlRef}
+                        verifiedHandler={() => { witnessVerifiedRef.current = true; forceUpdate(); }}
+                        closeModal={closeModal}
+                    />}
                     {modalOpen === 'editProfile' && rpcClientRef.current && <ModalEditProfileComponent rpcClient={rpcClientRef.current} postersAddress={postersAddress} makePostsWith={inputSendingTxs} sendProfileCallHandler={sendProfileCallHandler} profileUpdatedHandler={profileUpdatedHandler} />}
                 </Modal>
             </div>
         </main>
     );
+    return <AppContext.Provider value={appContextValue}>{mainContent}</AppContext.Provider>;
 };
 
 export default App;

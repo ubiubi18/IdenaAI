@@ -1,15 +1,18 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useEffect, useState } from "react";
-import { Navigate, Outlet, useLocation, useMatch, useNavigate, useOutletContext, useParams } from "react-router";
+import { Link, Navigate, Outlet, useLocation, useMatch, useNavigate, useOutletContext, useParams } from "react-router";
 import { getPoster, getPosterWithIndexerApi, type Post, type Poster, type PostTips, type RpcClient } from "./logic/asyncUtils";
 import { getDisplayAddress, getIdentityStatus, getProfilePic } from "./logic/utils";
 import { defaultProfileActivity, type BrowserStateHistorySettings, type Conversation, type PostMediaAttachment, type ProfileActivity } from "./App.exports";
 import LdsSpinnerComponent from "./components/LdsSpinnerComponent";
 import ObjectUrlImageComponent from "./components/ObjectUrlImageComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
-import { ExternalLinkIcon, MessagesIcon } from "./components/icons";
+import { ExternalLinkIcon, FlagIcon, MessagesIcon } from "./components/icons";
 import { keccak256 } from "js-sha3";
 import { CANNOT_EDIT_PROFILE, getEditStanding } from "./logic/profileEdit";
 import { SpinnerIcon } from "./components/icons";
+import { describeAddressBanEnd, getAddressBan, isAddressBanned, moderationConfig, type ModeratorRole } from './logic/moderation';
+import { useAppContext } from './AppContext';
 
 type MouseEventLocal = React.MouseEvent<HTMLElement, MouseEvent>;
 
@@ -37,9 +40,9 @@ type AddressProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     rpcClientRef: React.RefObject<RpcClient | undefined>,
@@ -58,6 +61,9 @@ type ProfileIdentityComponentProps = {
     handleConversationClick: () => void,
     handleOpenEditProfileModal?: (e: MouseEventLocal) => void,
     editProfileLoading: boolean,
+    handleModerateClick?: (e: MouseEventLocal) => void,
+    handleReportClick?: (e: MouseEventLocal) => void,
+    ownModeratorRole?: ModeratorRole,
 };
 
 function ProfileIdentityComponent(props: ProfileIdentityComponentProps) {
@@ -67,16 +73,23 @@ function ProfileIdentityComponent(props: ProfileIdentityComponentProps) {
         handleConversationClick,
         handleOpenEditProfileModal,
         editProfileLoading,
+        handleModerateClick,
+        handleReportClick,
+        ownModeratorRole,
     } = props;
 
     return (<>
         <div className="h-[60px] sm:h-[100px] bg-line" />
         <div className="flex flex-row items-start justify-between gap-3 px-4">
             <ObjectUrlImageComponent className="-mt-[45px] sm:-mt-[67px] size-[90px] sm:size-[134px] flex-none rounded-full border-4 border-canvas bg-surface object-cover" file={getProfilePic(poster)} />
-            <div className="flex flex-row gap-2 pt-3">
+            <div className="flex min-w-0 flex-row flex-wrap justify-end gap-2 pt-3">
                 {handleOpenEditProfileModal && <button type="button" className="btn-outline h-9 px-4 text-[15px]" disabled={editProfileLoading} aria-busy={editProfileLoading} onClick={handleOpenEditProfileModal}>
                     {editProfileLoading && <SpinnerIcon className="size-4" />}
                     Edit profile
+                </button>}
+                {handleModerateClick && <button type="button" className="btn-outline h-9 px-4 text-[15px]" onClick={handleModerateClick}>Moderate</button>}
+                {handleReportClick && <button type="button" aria-label="Report account" title="Report account" className="size-9 flex flex-none items-center justify-center rounded-full border border-line-strong cursor-pointer hover:bg-ink/10" onClick={handleReportClick}>
+                    <FlagIcon className="size-5" />
                 </button>}
                 <button type="button" aria-label="Message" title="Message" className="size-9 flex flex-none items-center justify-center rounded-full border border-line-strong cursor-pointer hover:bg-ink/10" onClick={handleConversationClick}>
                     <MessagesIcon className="size-5" />
@@ -88,7 +101,12 @@ function ProfileIdentityComponent(props: ProfileIdentityComponentProps) {
             </div>
         </div>
         <div className="px-4 pt-2 pb-3">
-            <div className="text-xl/6 font-extrabold">{posterDisplayAddress}</div>
+            <div className="flex min-w-0 items-center gap-2">
+                <div className="min-w-0 truncate text-xl/6 font-extrabold">{posterDisplayAddress}</div>
+                {ownModeratorRole && <span className="inline-flex h-[18px] flex-none items-center rounded-full bg-btn-hover px-1.5 text-[11px]/none font-bold text-btn-ink">
+                    <span className="[text-box:trim-both_cap_alphabetic]">{ownModeratorRole === 'staker' ? 'Moderator · staker' : 'Moderator · vouched'}</span>
+                </span>}
+            </div>
             <div className="text-[14px] sm:text-[15px] text-ink-muted break-all">{poster.address}</div>
             {poster.bio && <p className="mt-3 whitespace-pre-line text-[15px]/5 text-ink [word-break:break-word]">{poster.bio}</p>}
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[15px]">
@@ -98,6 +116,48 @@ function ProfileIdentityComponent(props: ProfileIdentityComponentProps) {
             </div>
         </div>
     </>);
+}
+
+type ProfileBanBannerComponentProps = {
+    address: string,
+    postersAddress: string,
+    postersRef: React.RefObject<Record<string, Poster>>,
+    handleMessageModerator: (moderator: string) => void,
+};
+
+function ProfileBanBannerComponent(props: ProfileBanBannerComponentProps) {
+    const {
+        address,
+        postersAddress,
+        postersRef,
+        handleMessageModerator,
+    } = props;
+
+    const ban = getAddressBan(address);
+
+    if (!ban) {
+        return null;
+    }
+
+    if (ban.source === 'ui') {
+        return (
+            <div className="mx-4 mb-3 rounded-2xl border border-line px-4 py-3">
+                <p className="text-[15px]/5 font-bold text-ink">This account is hidden on idena.social</p>
+            </div>
+        );
+    }
+
+    const canMessageModerator = ban.moderator !== postersAddress.toLowerCase();
+
+    return (
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-line px-4 py-3">
+            <div className="min-w-0 flex-1">
+                <p className="text-[15px]/5 font-bold text-ink [word-break:break-word]">{`Banned ${describeAddressBanEnd(ban)}${ban.reason ? ` · ${ban.reason}` : ''}`}</p>
+                <p className="text-[13px] text-ink-muted">by <Link to={`/profile/${ban.moderator}`} className="hover:underline">{getDisplayAddress(ban.moderator, postersRef.current[ban.moderator])}</Link></p>
+            </div>
+            {canMessageModerator && <button type="button" className="btn-outline h-9 flex-none px-4 text-[15px]" onClick={() => handleMessageModerator(ban.moderator)}>Message moderator</button>}
+        </div>
+    );
 }
 
 type ProfileTabComponentProps = {
@@ -124,6 +184,7 @@ function ProfileTabComponent(props: ProfileTabComponentProps) {
 }
 
 function Profile() {
+    const { moderatorRole, handleOpenModerationSheet } = useAppContext();
     const { address } = useParams();
     const navigate = useNavigate();
     const location = useLocation();
@@ -210,6 +271,7 @@ function Profile() {
     const posterDisplayAddress = poster.address ? getDisplayAddress(poster.address, poster) : '';
     const isOwnProfile = !!poster.address && poster.address.toLowerCase() === postersAddress.toLowerCase() && postersAddress !== '0x0000000000000000000000000000000000000000';
     const canEditProfile = isOwnProfile && !inputPostDisabled;
+    const canReport = !!moderationConfig && !isOwnProfile && !!poster.address && !isAddressBanned(poster.address) && getAddressBan(postersAddress)?.source !== 'contract';
 
     const handleEditProfileClick = async (e: MouseEventLocal) => {
         e.stopPropagation();
@@ -233,13 +295,13 @@ function Profile() {
         navigate(-1);
     };
 
-    const handleConversationClick = () => {
-        const participants = [postersAddress, poster.address].map((item: string) => item.toLowerCase()).sort();
+    const openConversationWith = (otherAddress: string) => {
+        const participants = [postersAddress, otherAddress].map((item: string) => item.toLowerCase()).sort();
         const conversationKey = keccak256(participants.join('-'));
         const conversation = conversationsRef.current[conversationKey];
 
         if (!conversation) {
-            conversationsRef.current = { ...conversationsRef.current, [conversationKey]: { participants: [postersAddress.toLowerCase(), poster.address], messages: [] } };
+            conversationsRef.current = { ...conversationsRef.current, [conversationKey]: { participants: [postersAddress.toLowerCase(), otherAddress], messages: [] } };
         }
 
         const to = `/conversation/${conversationKey}`;
@@ -259,7 +321,8 @@ function Profile() {
         <PageHeaderComponent title={posterDisplayAddress || 'Profile'} subtitle={poster.address ? getIdentityStatus(poster.state) : undefined} onBack={handleGoBack} />
         {!poster.address && <LdsSpinnerComponent />}
         {poster.address && <>
-            <ProfileIdentityComponent poster={poster} posterDisplayAddress={posterDisplayAddress} handleConversationClick={handleConversationClick} handleOpenEditProfileModal={canEditProfile ? handleEditProfileClick : undefined} editProfileLoading={editProfileLoading} />
+            <ProfileIdentityComponent poster={poster} posterDisplayAddress={posterDisplayAddress} handleConversationClick={() => openConversationWith(poster.address)} handleOpenEditProfileModal={canEditProfile ? handleEditProfileClick : undefined} editProfileLoading={editProfileLoading} handleModerateClick={moderatorRole && !isOwnProfile ? (e) => handleOpenModerationSheet(e, { kind: 'moderate', address: poster.address }) : undefined} handleReportClick={canReport ? (e) => handleOpenModerationSheet(e, { kind: 'reportAccount', address: poster.address }) : undefined} ownModeratorRole={isOwnProfile ? moderatorRole : undefined} />
+            <ProfileBanBannerComponent address={poster.address} postersAddress={postersAddress} postersRef={postersRef} handleMessageModerator={openConversationWith} />
             <div className="flex flex-row px-2 sm:px-0 border-b border-line overflow-x-auto no-scrollbar" role="tablist">
                 <ProfileTabComponent label="Posts" isActive={location.pathname === profilePath} onClick={(e) => handleClickAddress(e, profilePath)} />
                 <ProfileTabComponent label="Replies" isActive={location.pathname === `${profilePath}/replies`} onClick={(e) => handleClickAddress(e, `${profilePath}/replies`)} />

@@ -14,10 +14,10 @@
     "main/ai-providers/url-policy.js": "1ad2148fd47186952f51dc3c5d0ba6792b0f7ae305234b5b3be9dda0ec3e4035",
     "main/application-release-policy.js": "58f375447eae9cfb15f44ea563f1b69699665471adf9478e185d3f878ac76aca",
     "main/idena-node.js": "a576c501757a1e33debfa2e925b47ed9bb4ee39d5fe005337895061016ea4881",
-    "main/index.js": "d5f173d3a23081bbd1828a162c384639d14b084e0556fff4768b4d6caae8c67b",
+    "main/index.js": "40b0cef3c76cd3c076800150791a84b0e465d88be6124818402baf1661b4b55c",
     "main/node-artifact-policy.js": "b70bbbb2f717c6f44f9a5ba621ec10da38e7e24b01b0271a4bb11c3b4b38246b",
     "main/utils/fetch-client.js": "09db5ae64b17b9e882078c873deb708ab10313aecf965d2cacfb33d379764071",
-    "package-lock.json": "a2f5dc01d3394ee8f68644faa30af40a1544eeed6c6c37334f3f071c137a44f5",
+    "package-lock.json": "1b7ac7955b051a0a15725154363fa909a8138e40e0ac9d769c1ac1317a054490",
     "package.json": "ba23b1d197f7c6ac68693a05356c9b611837ee9f538c5d204c54e4351be5e9af",
     "scripts/build-node-from-sources.js": "ab6c733805ea6405b9c51bb474fe340c87d734ec8dfb614788138240dad5c5e2",
     "scripts/check-application-release-artifacts.js": "f09fc2d79dd4621cf7d74cc9d0ad2a49e7e6d2d95888d43eb0fe1d08ead440e2",
@@ -37,8 +37,8 @@
     "vendor/idena.social-contract/test-contract-runner/go.mod": "a7f0a310b8d656055782a3885a41b7b09b65a8aa2c9e8312fb6734dff56a616e",
     "vendor/idena.social-contract/test-contract-runner/go.sum": "eb3617996003910f48fc8e8003be44784a008a8cd72b2cb9daba3d46e314ade1",
     "vendor/idena.social-contract/yarn.lock": "93698049fdb7774bc878c6ec4460721bd428ab9c1dbba2195d724640f119e090",
-    "vendor/idena.social-ui/package-lock.json": "757e728862e97f80393b5937d12fcbbba97ba8b42af2c0bff3af932499c7c34a",
-    "vendor/idena.social-ui/package.json": "8ab5fd6d109174a064369b8395675e3f47258ef14c229e97cf4c0be00c41cfe3"
+    "vendor/idena.social-ui/package-lock.json": "d10493e22140135f158a7b72cd49679fb684ea30d05cd4f7c6c966cc2a1347fd",
+    "vendor/idena.social-ui/package.json": "b1c891c128e3b0e80d5da4e9db4fdd7a98f05aae7c12c94b3c53f4d21a8346d4"
   },
   "requiredTargets": [
     "darwin-arm64",

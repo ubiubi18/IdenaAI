@@ -1,8 +1,11 @@
+import type { MediaItem } from '../logic/asyncUtils';
 import { getDisplayAddressShort, getDisplayDateTime, getDisplayTimeAgo, getIdentityStatus, getMessageLines, getProfilePic, likeEmoji } from "../logic/utils";
 import { initDomSettings, type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostDomSettings, type PostMediaAttachment } from "../App.exports";
-import { getChildPostIds, hasRetryableMediaError, type Message, type Poster } from "../logic/asyncUtils";
+import { getChildPostIds, getMediaFile, getPlaceholderPoster, hasRetryableMediaError, type Message, type Poster } from "../logic/asyncUtils";
 import { useLocation, useNavigate } from "react-router";
 import { useReducer, useState } from "react";
+import { getMediaKind } from "../logic/media";
+import MediaComponent from "./MediaComponent";
 import OneOnOneConversationHeaderComponent from "./OneOnOneConversationHeaderComponent";
 import GroupConversationHeaderComponent from "./GroupConversationHeaderComponent";
 import ObjectUrlImageComponent from "./ObjectUrlImageComponent";
@@ -12,6 +15,9 @@ import { createDesktopDirectCheckClient, createDesktopDirectReceiveClient, isEmb
 import ComposerToolbarComponent from "./ComposerToolbarComponent";
 import { CloseIcon, HeartIcon, ReplyIcon } from "./icons";
 import { cacheMessageReadStatus } from "../logic/messageReadStatusStore";
+import BannedLabelComponent from './BannedLabelComponent';
+import { getAddressBan, isAddressBanned, moderationConfig } from '../logic/moderation';
+import { useAppContext } from '../AppContext';
 
 type ConversationComponentProps = {
     conversationKey: string,
@@ -21,7 +27,7 @@ type ConversationComponentProps = {
     postersRef: React.RefObject<Record<string, Poster>>,
     conversationsRef: React.RefObject<Record<string, Conversation>>,
     messagesRef: React.RefObject<Record<string, Message>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
     setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
     inputPostDisabled: boolean,
@@ -36,7 +42,7 @@ type ConversationComponentProps = {
     handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
     handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryMessageMediaHandler: (messageId: string) => Promise<boolean>,
     submittingMessage: string,
     submittingLike: string,
@@ -47,6 +53,8 @@ type ConversationComponentProps = {
 };
 
 function ConversationComponent(props: ConversationComponentProps) {
+
+    const { moderatorRole, handleOpenModerationSheet } = useAppContext();
 
     const location = useLocation();
     const navigate = useNavigate();
@@ -197,9 +205,14 @@ function ConversationComponent(props: ConversationComponentProps) {
         );
     }
 
-    const messages = conversation.messages
-        .map((messageId) => messagesRef.current[messageId])
-        .filter((message): message is Message => Boolean(message) && !message.isLike);
+    const resolvedMessages = conversation.messages.map((messageId) => messagesRef.current[messageId]);
+    const pendingMessageDetails = resolvedMessages.some((message) => !message ||
+        (!message.isLike && (!message.sender || !message.sendersDetails_atTimeOfMessage || typeof message.message !== 'string')));
+    const messages = resolvedMessages.filter((message): message is Message =>
+        Boolean(message) && !message.isLike && !!message.sender && !!message.sendersDetails_atTimeOfMessage && typeof message.message === 'string');
+    if (pendingMessageDetails && !messages.length) {
+        return <div className="rounded-md border border-line bg-surface px-4 py-5 text-[13px] text-ink-muted" role="status">Conversation message details are still loading.</div>;
+    }
     const participants = conversation.participants;
 
     const newMessagesCount = messages.filter(message => messageReadStatusRef.current.get(message.messageId) === false || unreadMessagesThisVisitRef.current.get(message.messageId) === location.pathname).length;
@@ -209,7 +222,15 @@ function ConversationComponent(props: ConversationComponentProps) {
     if (!participantsExcludingSelf.length) {
         participantsExcludingSelf.push(postersAddress.toLowerCase());
     }
-    const conversationPartners = participantsExcludingSelf.map(participant => postersRef.current[participant]);
+    const conversationPartners = participantsExcludingSelf.map(participant => postersRef.current[participant] ?? getPlaceholderPoster(participant));
+
+    const partner = conversationPartners.length === 1 && participantsExcludingSelf[0].toLowerCase() !== postersAddress.toLowerCase()
+        ? participantsExcludingSelf[0].toLowerCase() : undefined;
+    const partnerActions = isConversationOutlet && partner && moderationConfig
+        ? [
+            ...(!isAddressBanned(partner) && getAddressBan(postersAddress)?.source !== 'contract' ? [{ label: 'Report', request: { kind: 'reportAccount' as const, address: partner } }] : []),
+            ...(moderatorRole ? [{ label: 'Moderate', request: { kind: 'moderate' as const, address: partner } }] : []),
+        ] : [];
 
     if (conversationPartners.some(partner => !partner)) {
         return (
@@ -225,7 +246,8 @@ function ConversationComponent(props: ConversationComponentProps) {
 
     const showReplies = !postDomSettingsItem.repliesHidden;
 
-    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`];
+    // a message holds one media
+    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`]?.[0];
 
     return <>
         <div className={`flex flex-col gap-1 border-b border-line px-4 py-3 ${showNewMessages ? 'bg-btn/50' : ''} ${!isConversationOutlet ? 'cursor-pointer' : ''}`} onClick={() => handleConversationClick(conversationKey)}>
@@ -236,6 +258,9 @@ function ConversationComponent(props: ConversationComponentProps) {
                 <button type="button" className="cursor-pointer text-[13px] text-link hover:underline" onClick={(e) => toggleShowConversationHandler(e, conversationKey)}>Messages ({messages.length})</button>
                 {showNewMessages && <span className="flex h-[18px] items-center rounded-full bg-btn-hover px-1.5 text-[11px]/none font-bold text-btn-ink">
                     <span className="[text-box:trim-both_cap_alphabetic]">{newMessagesCount} new</span>
+                </span>}
+                {partnerActions.length > 0 && <span className="ml-auto flex gap-3">
+                    {partnerActions.map((action) => <button key={action.label} type="button" className="cursor-pointer text-[13px] text-ink-muted hover:text-ink hover:underline" onClick={(e) => handleOpenModerationSheet(e, action.request)}>{action.label}</button>)}
                 </span>}
             </div>
         </div>
@@ -260,7 +285,6 @@ function ConversationComponent(props: ConversationComponentProps) {
                     const replyLikes = replyMessages.filter(replyMessage => replyMessage.isLike);
 
                     const isOwnMessage = message.sender === postersAddress.toLowerCase();
-                    const messageImage = message.image && <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto cursor-pointer rounded-2xl border border-line" file={message.image} onClick={(e) => handleExpandImageModal(e, message.image!, message.cid)} />;
 
                     if (messageReadStatusRef.current.get(message.messageId) === false) {
                         unreadMessagesThisVisitRef.current.set(message.messageId, location.pathname);
@@ -268,11 +292,17 @@ function ConversationComponent(props: ConversationComponentProps) {
                         cacheMessageReadStatus(message.messageId, true, postersAddress);
                     }
 
+                    const messageMediaFile = getMediaFile(message);
+                    const messageMedia = messageMediaFile && <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={messageMediaFile} onExpandImage={(e) => handleExpandImageModal(e, [{ file: messageMediaFile, cid: message.cid ?? '' }], 0)} />;
+
                     return (
                         <li key={message.messageId} className={`flex items-end gap-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
                             {!isOwnMessage && <ObjectUrlImageComponent className="mb-8 size-8 flex-none rounded-full bg-surface object-cover" file={posterPic} />}
                             <div className={`flex min-w-0 max-w-[80%] flex-col gap-1 ${isOwnMessage ? 'items-end' : 'items-start'}`}>
-                                <span className={`cursor-pointer text-[13px] font-bold hover:underline ${isOwnMessage ? 'text-ink-muted' : ''}`} title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`} onClick={(e) => handleClickAddress(e, `/profile/${message.sender}`)}>{posterDisplayAddress}</span>
+                                <span className="flex max-w-full items-center gap-1 text-[13px]">
+                                    <span className={`cursor-pointer font-bold hover:underline ${isOwnMessage ? 'text-ink-muted' : ''}`} title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`} onClick={(e) => handleClickAddress(e, `/profile/${message.sender}`)}>{posterDisplayAddress}</span>
+                                    <BannedLabelComponent address={message.sender} />
+                                </span>
                                 {replyToMessage && <div className="flex max-w-full items-center gap-1.5 rounded-2xl border border-line px-3 py-1.5 text-[13px] text-ink-muted">
                                     {!awaitingReplyToMessage && <ObjectUrlImageComponent className="size-4 flex-none rounded-full bg-surface object-cover" file={replyToMessagePosterPic} />}
                                     {awaitingReplyToMessage ?
@@ -316,10 +346,10 @@ function ConversationComponent(props: ConversationComponentProps) {
                                     <a className="text-accent hover:underline" href={`data:application/json;charset=utf-8,${encodeURIComponent(delivery.text)}`} download="flip-delivery.json" onClick={(e) => e.stopPropagation()}>Save flip delivery</a>
                                     {directCheckStatus[message.messageId] && <span className="text-ink-muted">{directCheckStatus[message.messageId]}</span>}
                                 </div>}
-                                {messageImage && (hasRetryableMediaError(message) ? <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
-                                    {messageImage}
+                                {messageMedia && (hasRetryableMediaError(message) ? <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
+                                    {messageMedia}
                                     <MediaRetryButtonComponent onRetry={() => retryMessageMediaHandler(message.messageId)} />
-                                </div> : messageImage)}
+                                </div> : messageMedia)}
                                 <div className={`flex items-center gap-1 text-[13px] text-ink-muted ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
                                     <a className="whitespace-nowrap hover:underline" href={`https://scan.idena.io/transaction/${message.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`}>{getDisplayTimeAgo(message.timestamp)}</a>
                                     <button type="button" aria-label="Reply" title="Reply" className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-comment/20 hover:text-comment" onClick={() => setDiscussReplyToPostIdHandler(conversationKey, message.messageId)}>
@@ -351,15 +381,16 @@ function ConversationComponent(props: ConversationComponentProps) {
                     placeholder="Start a new message"
                     disabled={inputPostDisabled || submitting || messageSettingsInvalid}
                 />
-                {postMediaAttachment && <div className="relative w-fit">
-                    <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
-                    <button type="button" aria-label="Remove image" title="Remove image" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, conversationKey)}>
+                {postMediaAttachment && <div className="relative w-fit max-w-full">
+                    <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
+                    {getMediaKind(postMediaAttachment.file.type) !== 'audio' && <button type="button" aria-label="Remove media" title="Remove media" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, conversationKey)}>
                         <CloseIcon className="size-[18px]" />
-                    </button>
+                    </button>}
                 </div>}
                 <ComposerToolbarComponent
                     compact
-                    hasAttachment={!!postMediaAttachment}
+                    attachmentCount={postMediaAttachment ? 1 : 0}
+                    maxAttachments={1}
                     onAddImage={(e) => handleOpenAddMediaModal(e, conversationKey, 'message')}
                     onRemoveImage={(e) => removeMediaHandler(e, conversationKey)}
                     copyTxId={`message-copytx-${conversationKey}`}

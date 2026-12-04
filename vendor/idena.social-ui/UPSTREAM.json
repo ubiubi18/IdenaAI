@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "repository": "https://github.com/N3CR0M4NC3R-dev/idena.social-ui.git",
-  "release": "v14.7.3",
-  "commit": "fc8f418919a17fd1afd80964c3b39fb99bb41139",
-  "mergeBaseRelease": "v14.5.0",
-  "mergeBaseCommit": "b3df92163445e169e8152bb6a960cf795cb9f975",
+  "release": "v15.2.0",
+  "commit": "20e0dac43024ac2efa6169a8614ab72209f4c2cb",
+  "mergeBaseRelease": "v15.1.1",
+  "mergeBaseCommit": "66cf5f0a4a4d576ab39d9c0b0bd59bf34e61145e",
   "localPolicy": {
     "desktopRpcBridge": true,
     "automaticPrivateKeyExport": false,

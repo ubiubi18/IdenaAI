@@ -11,6 +11,7 @@ import { clearPostActivityCache } from "./logic/postActivityStore";
 import { clearMessageReadStatusCache } from "./logic/messageReadStatusStore";
 import { type Theme, getTheme, saveTheme } from "./logic/theme";
 import { normalizeWebAppUrl } from "./logic/webAppUrl";
+import { clearModeration } from './logic/moderationSync';
 
 type SettingsProps = {
     inputNodeApplied: boolean,
@@ -149,6 +150,7 @@ function Settings() {
                 clearPostActivityCache(),
                 clearMessageReadStatusCache(),
                 clearBlocksCapturedRange(),
+                clearModeration(),
             ]);
             window.location.reload();
         }

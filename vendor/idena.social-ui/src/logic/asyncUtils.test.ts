@@ -1,6 +1,6 @@
 import {keccak256} from 'js-sha3';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
-import {processMessage, type Poster} from './asyncUtils';
+import {getAddressTxsWithIdenaIndexerApi, processMessage, type Poster} from './asyncUtils';
 import {likeEmoji} from './utils';
 
 const sender = '0x0000000000000000000000000000000000000001';
@@ -15,6 +15,24 @@ const poster = (address: string): Poster => ({
     pubkey: '',
     stake: '0',
     state: 'Human',
+});
+
+describe('bounded moderation indexer responses', () => {
+    it('rejects a response body above the requested limit', async () => {
+        const originalFetch = globalThis.fetch;
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"result":[]}'));
+                controller.close();
+            },
+        }))));
+        try {
+            const response = await getAddressTxsWithIdenaIndexerApi('https://indexer.example', sender, 100, undefined, 4);
+            expect(response.error).toBeInstanceOf(Error);
+        } finally {
+            vi.stubGlobal('fetch', originalFetch);
+        }
+    });
 });
 
 describe('desktop direct-message processing', () => {

@@ -4,6 +4,9 @@ const {
   decimalToAtoms,
   socialContractCallRequiresConfirmation,
   validateSocialContractCall,
+  validateSocialContractEstimate,
+  validateSocialCidRequest,
+  validateSocialStoreEstimateRequest,
   validateSocialProfileCall,
   validateSocialProfilePictureCid,
   validateSocialProfileReadMap,
@@ -57,6 +60,99 @@ function makeMessageCall(ciphertextCount) {
 }
 
 describe('social contract-call policy', () => {
+  it('accepts up to five aligned post media references and rejects a sixth', () => {
+    const cid =
+      'ipfs://bafkreid2dh2cxo7bujvcz3xpctxtz27fm6v6zeq3aohwwvxgmaqv2juvou'
+    const argument = {
+      message: 'photos',
+      media: Array(5).fill(cid),
+      mediaType: Array(5).fill('image/webp'),
+    }
+    expect(validateSocialContractCall(makeCall({argument}))).toBeNull()
+    expect(
+      validateSocialContractCall(
+        makeCall({
+          argument: {
+            ...argument,
+            media: [...argument.media, cid],
+            mediaType: [...argument.mediaType, 'image/webp'],
+          },
+        })
+      )
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractCall(
+        makeCall({argument: {...argument, media: ['ipfs://bad']}})
+      )
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractCall(
+        makeCall({argument: {...argument, mediaType: []}})
+      )
+    ).toBe('invalid_social_contract_call')
+  })
+
+  it('bounds read-only post cost requests and accepts fee estimates without maxFee', () => {
+    const call = makeCall()
+    const {maxFee, ...estimate} = call
+    expect(validateSocialContractEstimate(estimate)).toBeNull()
+    expect(
+      validateSocialContractEstimate({
+        ...estimate,
+        contract: `0x${'1'.repeat(40)}`,
+      })
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractEstimate({...call, maxFee: '10.000000000000000001'})
+    ).toBe('invalid_social_contract_call')
+    expect(validateSocialCidRequest(['0x1234'])).toBeNull()
+    expect(validateSocialCidRequest(['0x123'])).toBe('invalid_rpc_params')
+    expect(validateSocialCidRequest([`0x${'aa'.repeat(900001)}`])).toBe(
+      'invalid_rpc_params'
+    )
+
+    const payload = `0x0a2401551220${'00'.repeat(32)}1002`
+    const request = {type: 21, from: call.from, payload}
+    expect(validateSocialStoreEstimateRequest([request])).toBeNull()
+    expect(validateSocialStoreEstimateRequest([{...request, type: 16}])).toBe(
+      'invalid_rpc_params'
+    )
+    expect(
+      validateSocialStoreEstimateRequest([
+        {...request, payload: payload.slice(0, -2)},
+      ])
+    ).toBe('invalid_rpc_params')
+    expect(validateSocialStoreEstimateRequest([{...request, amount: 1}])).toBe(
+      'invalid_rpc_params'
+    )
+  })
+
+  it('accepts audio/webm from the v15 media composer', () => {
+    const call = makeCall({
+      argument: {
+        message: '',
+        media: [Buffer.from('webm test media').toString('base64')],
+        mediaType: ['audio/webm'],
+      },
+    })
+    expect(validateSocialContractCall(call)).toBeNull()
+    expect(
+      validateSocialContractCall({
+        ...call,
+        args: [
+          {
+            format: 'string',
+            index: 0,
+            value: JSON.stringify({
+              ...JSON.parse(call.args[0].value),
+              mediaType: ['text/html'],
+            }),
+          },
+        ],
+      })
+    ).toBe('invalid_social_contract_call')
+  })
+
   it('accepts only the pinned contract and expected method payloads', () => {
     expect(validateSocialContractCall(makeCall())).toBeNull()
     expect(

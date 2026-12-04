@@ -1,3 +1,4 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { type Post, type Poster, type PostTips, type Tip } from './logic/asyncUtils';
 import { Link, useLocation, useOutletContext } from 'react-router';
 import { type BrowserStateHistorySettings, type MouseEventLocal, type PostActivityItem, type PostMediaAttachment } from './App.exports';
@@ -8,6 +9,8 @@ import { BellIcon, HeartIcon, ReplyIcon, TipIcon } from './components/icons';
 import { getDisplayAddressShort, getPostActivityKey, getProfilePic, getSpotlightPostDetails } from './logic/utils';
 import { cachePostActivity } from './logic/postActivityStore';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from './logic/postDisplay';
+import { getPostHiddenStatus } from './logic/moderation';
 
 const sortFn = (a: PostActivityItem, b: PostActivityItem) => b.timestamp - a.timestamp;
 
@@ -33,10 +36,10 @@ type PostActivityProps = {
     handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
     handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryPostMediaHandler: (id: string) => Promise<boolean>,
     postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     makePostsWith: string,
     activeContractAddress: string,
     postActivityRef: React.RefObject<Map<string, PostActivityItem>>,
@@ -49,9 +52,9 @@ function PostActivity() {
 
     const {
         postsRef,
-        postersRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
+        postersRef,
         discussPrefix,
         SET_NEW_POSTS_ADDED_DELAY,
         inputPostDisabled,
@@ -83,8 +86,34 @@ function PostActivity() {
 
     const { key: locationKey } = useLocation();
 
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+
+    // No activity for hidden replies and comments, even ones shown as placeholders, or for posts in removed threads.
+    // Likes and tips still count, but what they're on can be removed.
+    const isPostActivityShown = (postActivity: PostActivityItem) => {
+        const post = postsRef.current[postActivity.postId];
+        if (!post) return true;
+        const spotlightPost = post.isLike ? postsRef.current[post.replyToPostId] : post;
+        const activityPostShown = post.isLike || postActivity.type === 'tip' || !getPostHiddenStatus(post);
+        return activityPostShown && isSpotlightShown(resolveDisplay, spotlightPost, postsRef);
+    };
+
+    const shownPostActivityKeys = [...postActivityRef.current.values()].sort(sortFn).filter((postActivity) => {
+        if (isPostActivityShown(postActivity)) return true;
+
+        // Unread activity that isn't listed counts as read on this visit, so the unread badge doesn't stay up for it.
+        if (postActivity.read === false) {
+            const postActivityKey = getPostActivityKey(postActivity);
+            unreadPostActivityThisVisitRef.current.add(postActivityKey);
+            const newPostActivity = { ...postActivity, read: true };
+            postActivityRef.current.set(postActivityKey, newPostActivity);
+            cachePostActivity(newPostActivity, postersAddress);
+        }
+        return false;
+    }).map(getPostActivityKey);
+
     const { visibleItems: visiblePostActivityKeys, hasMore, sentinelRef } = useInfiniteScroll(
-        [...postActivityRef.current.values()].sort(sortFn).map(getPostActivityKey),
+        shownPostActivityKeys,
         locationKey,
     );
 

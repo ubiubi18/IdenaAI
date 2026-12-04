@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Conversation } from '../App.exports';
 import ConversationComponent from './ConversationComponent';
 import { DIRECT_V4_CONTRACT } from '../logic/directDelivery';
+import { AppContext, type AppContextValue } from '../AppContext';
 
 const renderConversation = (
     conversations: Record<string, Conversation>,
@@ -12,40 +13,42 @@ const renderConversation = (
     replyPostsTree: Record<string, string> = {},
     deOrphanedReplyPostsTree: Record<string, string> = {},
 ) => renderToStaticMarkup(
-    <MemoryRouter initialEntries={['/conversation/missing']}>
-        <ConversationComponent
-            conversationKey="missing"
-            postersAddress="0x0000000000000000000000000000000000000001"
-            replyPostsTreeRef={{ current: replyPostsTree }}
-            deOrphanedReplyPostsTreeRef={{ current: deOrphanedReplyPostsTree }}
-            postersRef={{ current: posters }}
-            conversationsRef={{ current: conversations }}
-            messagesRef={{ current: messages }}
-            messageReadStatusRef={{ current: new Map() }}
-            unreadMessagesThisVisitRef={{ current: new Map() }}
-            postMediaAttachmentsRef={{ current: {} }}
-            browserStateHistoryRef={{ current: {} }}
-            setBrowserStateHistorySettings={vi.fn()}
-            inputPostDisabled={false}
-            submitting={false}
-            messageSettingsInvalid={false}
-            copyMessageTxHandler={vi.fn()}
-            submitMessageHandler={vi.fn()}
-            submitMessageLikeHandler={vi.fn()}
-            makePostsWith="rpc"
-            handleOpenRpcSendMessageModal={vi.fn()}
-            SET_NEW_POSTS_ADDED_DELAY={20}
-            handleOpenLikesModal={vi.fn()}
-            handleSubmitPubkeyModal={vi.fn()}
-            handleOpenAddMediaModal={vi.fn()}
-            handleExpandImageModal={vi.fn()}
-            retryMessageMediaHandler={vi.fn()}
-            submittingMessage=""
-            submittingLike=""
-            messagePrefix="message:"
-            isConversationOutlet={true}
-        />
-    </MemoryRouter>,
+    <AppContext.Provider value={{ moderatorRole: undefined, handleOpenModerationSheet: vi.fn() } as unknown as AppContextValue}>
+        <MemoryRouter initialEntries={['/conversation/missing']}>
+            <ConversationComponent
+                conversationKey="missing"
+                postersAddress="0x0000000000000000000000000000000000000001"
+                replyPostsTreeRef={{ current: replyPostsTree }}
+                deOrphanedReplyPostsTreeRef={{ current: deOrphanedReplyPostsTree }}
+                postersRef={{ current: posters }}
+                conversationsRef={{ current: conversations }}
+                messagesRef={{ current: messages }}
+                messageReadStatusRef={{ current: new Map() }}
+                unreadMessagesThisVisitRef={{ current: new Map() }}
+                postMediaAttachmentsRef={{ current: {} }}
+                browserStateHistoryRef={{ current: {} }}
+                setBrowserStateHistorySettings={vi.fn()}
+                inputPostDisabled={false}
+                submitting={false}
+                messageSettingsInvalid={false}
+                copyMessageTxHandler={vi.fn()}
+                submitMessageHandler={vi.fn()}
+                submitMessageLikeHandler={vi.fn()}
+                makePostsWith="rpc"
+                handleOpenRpcSendMessageModal={vi.fn()}
+                SET_NEW_POSTS_ADDED_DELAY={20}
+                handleOpenLikesModal={vi.fn()}
+                handleSubmitPubkeyModal={vi.fn()}
+                handleOpenAddMediaModal={vi.fn()}
+                handleExpandImageModal={vi.fn()}
+                retryMessageMediaHandler={vi.fn()}
+                submittingMessage=""
+                submittingLike=""
+                messagePrefix="message:"
+                isConversationOutlet={true}
+            />
+        </MemoryRouter>
+    </AppContext.Provider>,
 );
 
 describe('ConversationComponent route hydration', () => {
@@ -69,7 +72,7 @@ describe('ConversationComponent route hydration', () => {
             },
         );
 
-        expect(markup).toContain('participant details are still loading');
+        expect(markup).toContain('message details are still loading');
         expect(markup).toContain('role="status"');
     });
 

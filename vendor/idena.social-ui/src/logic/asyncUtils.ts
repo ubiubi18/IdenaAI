@@ -16,6 +16,9 @@ import { cachePost } from "./postsStore";
 import { cacheMessage } from "./messagesStore";
 import { getTopicFromChannelId } from './topics';
 import { readDesktopBootstrap } from './desktopBootstrap';
+import { ERROR_LOADING_MEDIA_FILE_NAME, getAvMediaType, getMediaKind, sniffMediaFormat, splitPostMedia, withoutMediaDetails } from "./media";
+import { isAddressBanned } from './moderation';
+import { recordBuiltTransaction } from './moderatorWitnesses';
 
 export const breakingChanges = {
     v3: { timestamp: 1767578641 },
@@ -71,11 +74,13 @@ const prefixContractPostId = (postId: string, postIdPrefix: string) =>
 
 export const supportedImageTypes = ['image/apng', 'image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/svg+xml', 'image/webp'];
 export const supportedVideoTypes = ['audio/mpeg', 'audio/mp4', 'audio/ogg', 'video/mp4', 'video/webm', 'video/ogg'];
-export const MAX_POST_MEDIA_BYTES_RPC = 1024 * 1024;
+export const MAX_POST_MEDIA_BYTES_RPC = 900_000;
 export const MAX_POST_MEDIA_BYTES_IDENA_APP = 1024 * 5;
 
 const PLACEHOLDER_IPFS_URL = 'ipfs://bafybeigdyrzt5z4jj7f26dx3e6nqoeqcn2xyv4lrfjltx3dyx47n56lcfi';
 const PLACEHOLDER_IPFS_CID_BYTES = new Uint8Array(34).fill(1);
+const supportedVideoAndSoundTypes = ['video/mp4', 'video/webm', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/ogg', 'audio/webm'];
+export const mediaInputAccept = [...supportedImageTypes, ...supportedVideoAndSoundTypes, '.mp4', '.webm', '.mp3', '.m4a', '.ogg', '.oga', '.opus'].join(',');
 
 export const identityStateConversion: Record<number, string> = {
     0: 'Undefined',
@@ -98,18 +103,25 @@ export type Post = {
     channelPostId: string,
     message: string,
     messageResolved: boolean,
+    // As the contract emits them: each media and each type joined with commas (see splitPostMedia).
     media: string,
+    mediaType?: string,
     mediaResolved: boolean,
+    mediaItems?: MediaItem[],
     txHash: string,
     replyToPostId: string,
     postLevel: 'Post' | 'Reply' | 'Comment',
     isLike: boolean,
+    // A post cached before posts could hold several media keeps its one media here instead of mediaItems.
     image?: File,
     video?: File,
+    audio?: File,
     cid?: string,
     contractAddress?: string,
     orphaned: boolean,
 };
+// cid is empty for media stored in the post itself.
+export type MediaItem = { file: File, cid: string };
 export type Message = {
     timestamp: number,
     txHash: string,
@@ -121,10 +133,12 @@ export type Message = {
     message: string,
     messageResolved: boolean,
     media: string,
+    mediaType?: string,
     mediaResolved: boolean,
     replyToMessageId: string,
     image?: File,
     video?: File,
+    audio?: File,
     cid?: string,
     tags: string[],
     textPassword: string,
@@ -318,6 +332,98 @@ export const estimateRpcPostCost = async (
     };
 };
 
+// The indexer (api.idena.io) counts requests per IP in fixed 30 s windows and answers 429 once over its limit, or 503 when its
+// own request queue is full; neither comes with a Retry-After. So all indexer requests share this queue: at most
+// INDEXER_MAX_IN_FLIGHT at a time, and a 429/503 pauses all of them, not just the one retrying, for a growing delay (the last
+// spans a whole window). A request still refused after that fails with IndexerRateLimitedError.
+// 6 matches the browser's per-host connection limit (the indexer only speaks HTTP/1.1): more would only wait in the browser's
+// own queue, where the pause can no longer hold them back.
+const INDEXER_MAX_IN_FLIGHT = 6;
+const INDEXER_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
+const MODERATION_INDEXER_REQUEST_TIMEOUT_MS = 30_000;
+
+export class IndexerRateLimitedError extends Error {}
+
+let indexerInFlight = 0;
+const indexerWaiting: (() => void)[] = [];
+let indexerPausedUntil = 0;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const readBoundedIndexerJson = async (response: Response, maxBytes: number) => {
+    if (Number(response.headers.get('content-length')) > maxBytes || !response.body) {
+        throw new Error('Indexer response exceeds moderation limit');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let bytesRead = 0;
+    let json = '';
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytesRead += value.byteLength;
+            if (bytesRead > maxBytes) {
+                void reader.cancel().catch(() => {});
+                throw new Error('Indexer response exceeds moderation limit');
+            }
+            json += decoder.decode(value, { stream: true });
+        }
+        json += decoder.decode();
+    } finally {
+        reader.releaseLock();
+    }
+    return JSON.parse(json);
+};
+
+const fetchIndexerApi = async (url: string, maxResponseBytes?: number) => {
+    if (indexerInFlight < INDEXER_MAX_IN_FLIGHT) {
+        indexerInFlight++;
+    } else {
+        // A finishing request hands its slot straight to the next waiting one, so the count stays as is.
+        await new Promise<void>((resolve) => indexerWaiting.push(resolve));
+    }
+
+    try {
+        for (let attempt = 0; ; attempt++) {
+            while (indexerPausedUntil > Date.now()) {
+                await sleep(indexerPausedUntil - Date.now());
+            }
+
+            const controller = maxResponseBytes ? new AbortController() : undefined;
+            const timeout = controller ? setTimeout(() => controller.abort(), MODERATION_INDEXER_REQUEST_TIMEOUT_MS) : undefined;
+            try {
+                const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+
+                if (response.status === 429 || response.status === 503) {
+                    if (attempt === INDEXER_RETRY_DELAYS_MS.length) {
+                        throw new IndexerRateLimitedError(`Response status: ${response.status}`);
+                    }
+                    indexerPausedUntil = Math.max(indexerPausedUntil, Date.now() + INDEXER_RETRY_DELAYS_MS[attempt]);
+                    continue;
+                }
+
+                if (!response.ok) {
+                    throw new Error(`Response status: ${response.status}`);
+                }
+
+                return maxResponseBytes
+                    ? await readBoundedIndexerJson(response, maxResponseBytes)
+                    : await response.json();
+            } finally {
+                clearTimeout(timeout);
+            }
+        }
+    } finally {
+        const next = indexerWaiting.shift();
+        if (next) {
+            next();
+        } else {
+            indexerInFlight--;
+        }
+    }
+};
+
 export const getPastTxsWithIdenaIndexerApi = async (indexerApiUrl: string, contractAddress: string, limit: number, continuationToken?: string) => {
     try {
         const params = new URLSearchParams({
@@ -327,15 +433,7 @@ export const getPastTxsWithIdenaIndexerApi = async (indexerApiUrl: string, contr
 
         const path = `api/Contract/${contractAddress}/BalanceUpdates`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -346,15 +444,7 @@ export const getLastBlockWithIdenaIndexerApi = async (indexerApiUrl: string) => 
     try {
         const path = `api/Block/Last`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -365,15 +455,7 @@ export const getBlockAtWithIdenaIndexerApi = async (indexerApiUrl: string, block
     try {
         const path = `api/Block/${blockHeight}`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -395,13 +477,7 @@ export const getblockTxsWithIdenaIndexerApi = async (indexerApiUrl: string, bloc
 
             const path = `api/Block/${blockHeight}/Txs`;
 
-            const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-            if (!response.ok) {
-                throw new Error(`Response status: ${response.status}`);
-            }
-
-            const responseBody = await response.json();
+            const responseBody = await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
 
             transactions = responseBody.result ? [ ...transactions, ...responseBody.result ] : transactions;
 
@@ -416,7 +492,7 @@ export const getblockTxsWithIdenaIndexerApi = async (indexerApiUrl: string, bloc
     }
 };
 
-export const getTxEventsWithIdenaIndexerApi = async (indexerApiUrl: string, txHash: string, limit: number) => {
+export const getTxEventsWithIdenaIndexerApi = async (indexerApiUrl: string, txHash: string, limit: number, maxResponseBytes?: number) => {
     try {
         const params = new URLSearchParams({
             limit: limit.toString(),
@@ -424,22 +500,14 @@ export const getTxEventsWithIdenaIndexerApi = async (indexerApiUrl: string, txHa
 
         const path = `api/Transaction/${txHash}/Events`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`, maxResponseBytes);
     } catch (error: unknown) {
         console.error(error);
         return { error };
     }
 };
 
-export const getAddressTxsWithIdenaIndexerApi = async (indexerApiUrl: string, address: string, limit: number, continuationToken?: string) => {
+export const getAddressTxsWithIdenaIndexerApi = async (indexerApiUrl: string, address: string, limit: number, continuationToken?: string, maxResponseBytes?: number) => {
     try {
         const params = new URLSearchParams({
             limit: limit.toString(),
@@ -448,15 +516,7 @@ export const getAddressTxsWithIdenaIndexerApi = async (indexerApiUrl: string, ad
 
         const path = `api/Address/${address}/Txs`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`, maxResponseBytes);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -467,15 +527,7 @@ export const getRawTxWithIdenaIndexerApi = async (indexerApiUrl: string, txHash:
     try {
         const path = `api/Transaction/${txHash}/Raw`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -486,15 +538,7 @@ export const getTxWithIdenaIndexerApi = async (indexerApiUrl: string, txHash: st
     try {
         const path = `api/Transaction/${txHash}`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -503,13 +547,9 @@ export const getTxWithIdenaIndexerApi = async (indexerApiUrl: string, txHash: st
 
 export const getAddressWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Address/${posterAddress}`);
+        const path = `api/Address/${posterAddress}`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -518,13 +558,9 @@ export const getAddressWithIndexerApi = async (indexerApiUrl: string, posterAddr
 
 export const getIdentityWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Identity/${posterAddress}`);
+        const path = `api/Identity/${posterAddress}`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -533,13 +569,9 @@ export const getIdentityWithIndexerApi = async (indexerApiUrl: string, posterAdd
 
 export const getIdentityAgeWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Identity/${posterAddress}/Age`);
+        const path = `api/Identity/${posterAddress}/Age`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -712,6 +744,7 @@ export const getNewPost = async (
         message,
         messageResolved: false,
         media,
+        mediaType,
         mediaResolved: false,
         orphaned: false,
     } as Post;
@@ -744,23 +777,21 @@ export const getMessage = async (id: string, message: string, rpcClient: RpcClie
     return { id, message };
 };
 
-export type MediaPromise = Promise<{ id: string, image: File | undefined, video: File | undefined, mediaType: string, cid: string }>;
-export const getMedia = async (id: string, media: string, rpcClient: RpcClient, mediaPassword?: string) => {
-    let image: File | undefined;
-    let video: File | undefined;
-    let mediaType = '';
+type MediaFiles = { image: File | undefined, video: File | undefined, audio: File | undefined };
+
+export type MediaPromise = Promise<MediaFiles & { id: string, cid: string }>;
+export const getMedia = async (id: string, media: string, mediaType: string | undefined, rpcClient: RpcClient, mediaPassword?: string): MediaPromise => {
     let cid = '';
+    let bytes: Uint8Array;
 
     if (media.startsWith('ipfs://')) {
         cid = media.split('ipfs://')[1];
         const { result: getCidResult } = await rpcClient('ipfs_get', [cid], true);
 
         if (!getCidResult) {
-            image = await getErrorLoadingMediaFile();
-            return { id, image, video, mediaType, cid };
+            return { id, image: await getErrorLoadingMediaFile(), video: undefined, audio: undefined, cid };
         }
 
-        let bytes;
         if (mediaPassword) {
             // @ts-ignore: Uint8Array.fromBase64 not recognized yet
             const keyData = Uint8Array.fromBase64(mediaPassword);
@@ -768,60 +799,69 @@ export const getMedia = async (id: string, media: string, rpcClient: RpcClient, 
         } else {
             bytes = hexToUint8Array(getCidResult);
         }
-        ({ image, video, mediaType } = await getMediaFromHex(bytes));
     } else {
         // @ts-ignore: Uint8Array.fromBase64 not recognized yet
-        const bytes = Uint8Array.fromBase64(media);
-        ({ image, video, mediaType } = await getMediaFromHex(bytes));
+        bytes = Uint8Array.fromBase64(media);
     }
 
-    return { id, image, video, mediaType, cid };
+    return { id, ...await getMediaFromBytes(bytes, mediaType ?? ''), cid };
 };
 
-const getMediaFromHex = async (bytes: Uint8Array) => {
-    let image: File | undefined;
-    let video: File | undefined;
-    let mediaType = '';
-
-    const bytesCopy = new Uint8Array(bytes);
-    mediaType = await getMediaTypeFromBuffer(bytesCopy) ?? '';
-
-    const blob = new Blob([bytesCopy], { type: mediaType || 'application/octet-stream' });
-    const file = new File([blob], '', { type: blob.type });
-    const objectUrl = URL.createObjectURL(file);
-
-    if (supportedImageTypes.includes(mediaType)) {
-        const validImage = await isValidImageUrlCheck(objectUrl);
-        if (validImage) {
-            image = file;
-        } else {
-            image = await getErrorLoadingMediaFile();
-            mediaType = 'image/png';
+export type PostMediaPromise = Promise<{ id: string, mediaItems: MediaItem[] }>;
+export const getPostMedia = async (id: string, media: string, mediaType: string | undefined, rpcClient: RpcClient): PostMediaPromise => {
+    const mediaItems = await Promise.all(splitPostMedia(media, mediaType).map(async (item) => {
+        try {
+            const resolved = await getMedia(id, item.media, item.mediaType, rpcClient);
+            return { file: getMediaFile(resolved) ?? await getErrorLoadingMediaFile(), cid: resolved.cid };
+        } catch {
+            // e.g. inline media that isn't base64
+            return { file: await getErrorLoadingMediaFile(), cid: item.media.startsWith('ipfs://') ? item.media.split('ipfs://')[1] : '' };
         }
-    } else if (supportedVideoTypes.includes(mediaType)) {
-        video = file;
-    } else {
-        image = await getErrorLoadingMediaFile();
-        mediaType = 'image/png';
-    }
+    }));
 
-    URL.revokeObjectURL(objectUrl);
-
-    return { image, video, mediaType };
+    return { id, mediaItems };
 };
 
-const getMediaTypeFromBuffer = async (bytes: Uint8Array) => {
+const getMediaFromBytes = async (bytes: Uint8Array, mediaType: string): Promise<MediaFiles> => {
+    const media: MediaFiles = { image: undefined, video: undefined, audio: undefined };
+    const bytesCopy = new Uint8Array(bytes);
+
+    const imageType = await getImageTypeFromBuffer(bytes);
+
+    if (imageType && supportedImageTypes.includes(imageType)) {
+        const file = new File([bytesCopy], '', { type: imageType });
+
+        media.image = await isValidImageFileCheck(file) ? file : await getErrorLoadingMediaFile();
+        return media;
+    }
+
+    const avType = !imageType && getAvMediaType(sniffMediaFormat(bytes), getMediaKind(mediaType) === 'audio');
+
+    if (avType) {
+        media[getMediaKind(avType) === 'video' ? 'video' : 'audio'] = new File([bytesCopy], '', { type: avType });
+        return media;
+    }
+
+    media.image = await getErrorLoadingMediaFile();
+    return media;
+};
+
+const getImageTypeFromBuffer = async (bytes: Uint8Array) => {
     const imageTypeResult = await imageType(bytes);
 
     if (imageTypeResult) {
         return imageTypeResult.mime;
-    } else {
-        const svgString = new TextDecoder().decode(bytes);
-        const isSvgResult = isSvg(svgString);
+    }
 
-        if (isSvgResult) {
-            return 'image/svg+xml';
-        }
+    if (getAvMediaType(sniffMediaFormat(bytes), false)) {
+        return;
+    }
+
+    const svgString = new TextDecoder().decode(bytes);
+    const isSvgResult = isSvg(svgString);
+
+    if (isSvgResult) {
+        return 'image/svg+xml';
     }
 
     return;
@@ -856,7 +896,82 @@ const isValidImageUrlCheck = (url: string, wait = 10000): Promise<boolean> => {
     });
 };
 
-const ERROR_LOADING_MEDIA_FILE_NAME = 'error-loading-media.png';
+const isValidImageFileCheck = async (file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    const validImage = await isValidImageUrlCheck(objectUrl);
+    URL.revokeObjectURL(objectUrl);
+
+    return validImage;
+};
+
+const hasVideoTrackCheck = (file: File, wait = 5000): Promise<boolean | undefined> => {
+    return new Promise((resolve) => {
+        const video = document.createElement('video');
+        const objectUrl = URL.createObjectURL(file);
+
+        const process = (hasVideoTrack: boolean | undefined) => {
+            clearTimeout(timer);
+
+            video.onloadedmetadata = null;
+            video.onerror = null;
+            video.removeAttribute('src');
+            video.load();
+            URL.revokeObjectURL(objectUrl);
+
+            resolve(hasVideoTrack);
+        };
+
+        const timer = setTimeout(() => process(undefined), wait);
+
+        video.onloadedmetadata = () => process(video.videoWidth > 0);
+
+        video.onerror = () => process(undefined);
+
+        video.muted = true;
+        video.preload = 'metadata';
+        video.src = objectUrl;
+    });
+};
+
+export const prepareMediaAttachment = async (file: File, keepBytes: boolean): Promise<{ file: File } | { error: string }> => {
+    const pickedBytes = new Uint8Array(await file.arrayBuffer());
+
+    const imageType = await getImageTypeFromBuffer(pickedBytes);
+    const format = sniffMediaFormat(pickedBytes);
+
+    if (imageType && !supportedImageTypes.includes(imageType)) {
+        return { error: 'Image format not supported. Use JPEG, PNG, GIF, WebP, AVIF or SVG.' };
+    }
+
+    if (!imageType && !getAvMediaType(format, false)) {
+        return { error: 'Media format not supported. Videos can be MP4 or WebM, sounds MP3, M4A, Ogg or WebM.' };
+    }
+
+    const bytes = keepBytes ? pickedBytes : withoutMediaDetails(pickedBytes);
+
+    if (!bytes) {
+        return { error: 'This file cannot be read, so its details (place, camera, date) cannot be removed.' };
+    }
+
+    if (imageType) {
+        const image = new File([bytes], file.name, { type: imageType });
+
+        if (!await isValidImageFileCheck(image)) {
+            return { error: 'This image cannot be read.' };
+        }
+
+        return { file: image };
+    }
+
+    let isAudio = true;
+
+    if (format === 'mp4' || format === 'webm') {
+        const hasVideoTrack = await hasVideoTrackCheck(file);
+        isAudio = hasVideoTrack === undefined ? file.type.startsWith('audio/') : !hasVideoTrack;
+    }
+
+    return { file: new File([bytes], file.name, { type: getAvMediaType(format, isAudio)! }) };
+};
 
 export const getErrorLoadingMediaFile = async () => {
     const response = await fetch(ErrorLoadingMedia);
@@ -866,8 +981,24 @@ export const getErrorLoadingMediaFile = async () => {
     return errorLoadingMediaFile;
 };
 
-export const hasRetryableMediaError = (item?: Pick<Post | Message, 'media' | 'image'>) =>
+export const getMediaFile = (item?: Partial<MediaFiles>) => item?.image ?? item?.video ?? item?.audio;
+
+export const hasRetryableMediaError = (item?: Pick<Message, 'media' | 'image'>) =>
     !!item?.media?.startsWith('ipfs://') && item.image?.name === ERROR_LOADING_MEDIA_FILE_NAME;
+
+export const getPostMediaItems = (post?: Post): MediaItem[] => {
+    if (post?.mediaItems) {
+        return post.mediaItems;
+    }
+
+    const file = getMediaFile(post);
+
+    return file ? [{ file, cid: post?.cid ?? '' }] : [];
+};
+
+// Media from IPFS that didn't load. Retry fetches all of the post's media again.
+export const hasRetryablePostMediaError = (post?: Post) =>
+    getPostMediaItems(post).some((item) => !!item.cid && item.file.name === ERROR_LOADING_MEDIA_FILE_NAME);
 
 export const processTip = async (
     transaction: EventTransaction,
@@ -932,7 +1063,9 @@ export const processTip = async (
     return { newTip };
 };
 
-const postersPromised: Record<string, boolean> = {};
+export const getPlaceholderPoster = (address: string): Poster => ({ address, stake: '0', age: 0, pubkey: '', state: 'Undefined', fetchedAt: 0 });
+
+const postersInFlight: Record<string, Promise<Poster | undefined>> = {};
 export const getPosterPromise = (
     address: string,
     postersRef: React.RefObject<Record<string, Poster>>,
@@ -941,17 +1074,21 @@ export const getPosterPromise = (
     indexerApiUrlRef?: React.RefObject<string>,
     cacheEnabled = true,
 ) => {
+    const inFlight = postersInFlight[address];
+    if (inFlight) return inFlight;
+
     const poster = postersRef.current[address];
-    if (isPosterMissingOrStale(poster) && !postersPromised[address] && (useIndexer || rpcClient)) {
-        postersPromised[address] = true;
-        const posterPromise = (useIndexer ? getPosterWithIndexerApi(indexerApiUrlRef!.current, address, rpcClient) : getPosterWithRpc(rpcClient!, address)) as Promise<Poster>;
-        return posterPromise
+    if (isPosterMissingOrStale(poster) && (useIndexer || rpcClient)) {
+        const posterPromise = ((useIndexer ? getPosterWithIndexerApi(indexerApiUrlRef!.current, address, rpcClient) : getPosterWithRpc(rpcClient!, address)) as Promise<Poster | undefined>)
             .then((newPoster) => {
+                if (!newPoster) return postersRef.current[address];
                 postersRef.current = { ...postersRef.current, [address]: newPoster };
                 if (cacheEnabled) cachePoster(newPoster);
                 return newPoster;
             })
-            .finally(() => postersPromised[address] = false);
+            .finally(() => { delete postersInFlight[address]; });
+        postersInFlight[address] = posterPromise;
+        return posterPromise;
     }
     return poster;
 };
@@ -983,6 +1120,7 @@ export const getPosterWithIndexerApi = async (indexerApiUrl: string, posterAddre
         getIdentityAgeWithIndexerApi(indexerApiUrl, posterAddress),
     ]);
 
+    if ([addressResult, identityResult, ageResult].some(({ error }) => error instanceof IndexerRateLimitedError)) return;
     if (addressResult.error) {
         return;
     }
@@ -1039,7 +1177,8 @@ export const getProfileWithRpc = (rpcClient: RpcClient, address: string) => with
         readProfileMapWithRpc(rpcClient, 'b:', address),
         readProfileMapWithRpc(rpcClient, 'p:', address),
     ]);
-    const picture = await getProfilePictureWithRpc(rpcClient, pictureUrl, address);
+    // A banned account's picture isn't downloaded: null, as for no picture. After the ban, the poster TTL fetches it.
+    const picture = isAddressBanned(address) ? null : await getProfilePictureWithRpc(rpcClient, pictureUrl, address);
 
     return { name: PROFILE_NAME_REGEX.test(name) ? name : '', bio: cleanBio(bio), picture };
 });
@@ -1357,6 +1496,7 @@ export const processMessage = async (
         message: sanitizedInputText,
         messageResolved: false,
         media,
+        mediaType,
         mediaResolved: false,
         sender,
         participants,
@@ -1509,7 +1649,7 @@ export const submitPost = async (
     const { txAmount, args, payload } = getMakePostTransactionPayload(makePostMethod, inputPost, replyToPostId, channelId, media, mediaType);
     const inputPostLength = inputPost.length + JSON.stringify(media).length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         makePostMethod,
@@ -1547,7 +1687,7 @@ export const submitSendTip = async (
     payload.setArgs(args);
     payload.method = sendTipMethod;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendTipMethod,
@@ -1637,7 +1777,7 @@ export const submitMessage = async (
     const { txAmount, args, payload } = getSendMessageTransactionPayload(sendMessageMethod, inputMessage, inputMessageHash);
     const inputMessageLength = JSON.stringify(inputMessage).length + inputMessageHash.length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendMessageMethod,
@@ -1658,6 +1798,63 @@ type CallContractArg = {
     index: number;
     value: string;
 };
+
+type CallReceiptAction = { success?: boolean, error?: string, inputAction?: { gasLimit?: number }, subActionResults?: CallReceiptAction[] };
+type CallReceipt = { success: boolean, error?: string, txFee: string, gasCost: string, gasUsed?: number, actionResult?: CallReceiptAction };
+
+// The errors of a dry run: the call's own, then its actions', a promise's callback included (a refused callback only
+// shows in its action result).
+const getCallReceiptErrors = (receipt: CallReceipt) => {
+    const errors: string[] = [];
+
+    const walk = (action?: CallReceiptAction) => {
+        if (!action) return;
+        if (action.success === false && action.error) errors.push(action.error);
+        action.subActionResults?.forEach(walk);
+    };
+
+    walk(receipt.actionResult);
+
+    if (!receipt.success && receipt.error) {
+        errors.unshift(receipt.error);
+    }
+
+    return [...new Set(errors)];
+};
+
+// WASM gas per unit of gas (idena-go's costs.GasToWasmGas).
+const WASM_GAS_PER_GAS = 100;
+
+// The node's dry run of a contract call: about the fee it takes, and the max fee to send it with, in iDNA, as
+// idena-desktop and idena-mobile work them out. The node sets the call's gas limit from its max fee, and each promise
+// the call makes (makePost's getIdentity) reserves gas out of it, given back after, so the max fee covers that gas
+// too; then twice it all, as the gas price may change before the call is in a block. Only the fee used is taken.
+// Throws with the contract's or the node's reason.
+export const estimateContractCall = async (rpcClient: RpcClient, params: { from: string, contract: string, method: string, amount: number, args: CallContractArg[] }) => {
+    const { result: receipt, error } = await rpcClient('contract_estimateCall', [params]) as { result?: CallReceipt, error?: { message?: string } };
+
+    if (error || !receipt) {
+        throw new Error(error?.message || 'The node could not estimate the call.');
+    }
+
+    const errors = getCallReceiptErrors(receipt);
+
+    if (!receipt.success || errors.length) {
+        throw new Error(errors[0] || 'The contract refused the call.');
+    }
+
+    const gasCost = new Decimal(receipt.gasCost);
+    const fee = new Decimal(receipt.txFee).add(gasCost);
+    const gasUsed = new Decimal(receipt.gasUsed ?? 0);
+    const reservedWasmGas = (receipt.actionResult?.subActionResults ?? []).reduce((sum, action) => sum.add(action?.inputAction?.gasLimit ?? 0), new Decimal(0));
+    const reservedGas = reservedWasmGas.div(WASM_GAS_PER_GAS).ceil();
+    const reserved = gasUsed.gt(0) ? gasCost.mul(reservedGas).div(gasUsed) : new Decimal(0);
+
+    return { fee, maxFee: fee.add(reserved).mul(2).toDecimalPlaces(6, Decimal.ROUND_UP) };
+};
+
+// Sends a contract call: with the node's key (RPC), or through the Idena App. With RPC, an error is why the dry run
+// refused the call, which then isn't sent.
 export const makeCallTransaction = async (
     from: string,
     to: string,
@@ -1670,9 +1867,33 @@ export const makeCallTransaction = async (
     args: CallContractArg[],
     payload: CallContractAttachment,
     inputPostLength = 0,
-) => {
+): Promise<{ error?: string }> => {
     const appUrl = makePostsWith === 'idena-app' ? normalizeWebAppUrl(webAppUrl) : null;
     if (makePostsWith === 'idena-app' && !appUrl) throw new Error('Invalid Idena Web App URL');
+    if (makePostsWith === 'rpc') {
+        const amount = txAmount.toNumber();
+        let maxFee: Decimal;
+
+        try {
+            ({ maxFee } = await estimateContractCall(rpcClient, { from, contract: to, method, amount, args }));
+        } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error) };
+        }
+
+        const response = await rpcClient('contract_call', [
+            {
+                from,
+                contract: to,
+                method,
+                amount,
+                args,
+                maxFee: maxFee.toFixed(),
+            }
+        ]);
+        return response.error ? { error: response.error.message || String(response.error) } : {};
+    }
+
+    // The Idena App's transaction is usually built with the restricted node, which has no dry run.
     const maxFeeResult = await getMaxFee(rpcClient, {
         from,
         to,
@@ -1681,25 +1902,14 @@ export const makeCallTransaction = async (
         payload,
     });
 
-    const { maxFeeDecimal, maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
-
-    if (makePostsWith === 'rpc') {
-        return await rpcClient('contract_call', [
-            {
-                from,
-                contract: to,
-                method,
-                amount: txAmount.toNumber(),
-                args,
-                maxFee: maxFeeDecimal,
-            }
-        ]);
-    }
+    const { maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
 
     if (makePostsWith === 'idena-app') {
         const { nonce, epoch } = await getNonceAndEpoch(rpcClient, from);
 
         const txHex = getCallTransaction(to, txAmount, nonce, epoch, maxFeeDna, payload);
+        // Signed and mined, it proves this browser's user owns the address (moderator verification).
+        recordBuiltTransaction(from, txHex);
 
         const dnaLink = new URL(`${appUrl}/dna/raw`);
         dnaLink.searchParams.set('tx', txHex);
@@ -1707,6 +1917,8 @@ export const makeCallTransaction = async (
         dnaLink.searchParams.set('callback_url', `${callbackUrl}?method=${method}`);
         window.open(dnaLink.toString(), '_blank', 'noopener');
     }
+
+    return {};
 };
 
 export const getNonceAndEpoch = async (rpcClient: RpcClient, address: string) => {
@@ -1819,15 +2031,16 @@ export const resolveNewTextForMessages = async (
 };
 
 export const resolveNewMediaForPosts = async (
-    mediaPromises: MediaPromise[],
+    mediaPromises: PostMediaPromise[],
     postsRef: React.RefObject<Record<string, Post>>,
     cacheEnabled = true,
 ) => {
     const media = await Promise.all(mediaPromises);
     for (let index = 0; index < media.length; index++) {
-        const { id, ...messagesPropsWithoutId } = media[index];
-        const updatedPost = { ...postsRef!.current[id], ...messagesPropsWithoutId, mediaResolved: true };
-        if (cacheEnabled) await cachePost(updatedPost as Post);
+        const { id, mediaItems } = media[index];
+        // The fields of a post cached before posts could hold several media go: mediaItems replaces them.
+        const updatedPost: Post = { ...postsRef!.current[id], image: undefined, video: undefined, audio: undefined, cid: undefined, mediaItems, mediaResolved: true };
+        if (cacheEnabled) await cachePost(updatedPost);
         postsRef!.current = { ...postsRef!.current, [id]: updatedPost };
     }
 };

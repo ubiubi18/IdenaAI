@@ -1,3 +1,4 @@
+import type { MediaItem } from './logic/asyncUtils';
 import { useNavigate, useOutletContext, useParams } from "react-router";
 import ConversationComponent from "./components/ConversationComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
@@ -10,7 +11,7 @@ type ConversationOutletProps = {
     postersRef: React.RefObject<Record<string, Poster>>,
     conversationsRef: React.RefObject<Record<string, Conversation>>,
     messagesRef: React.RefObject<Record<string, Message>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
+    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment[] | undefined>>,
     browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
     setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
     inputPostDisabled: boolean,
@@ -25,7 +26,7 @@ type ConversationOutletProps = {
     handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
     handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
     handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
+    handleExpandImageModal: (e: MouseEventLocal, items: MediaItem[], index: number) => void,
     retryMessageMediaHandler: (id: string) => Promise<boolean>,
     submittingMessage: string,
     submittingLike: string,
