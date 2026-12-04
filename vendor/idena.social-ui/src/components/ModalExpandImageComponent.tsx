@@ -10,6 +10,7 @@ type ModalExpandImageComponentProps = {
 };
 
 const pageButtonClassName = 'absolute top-1/2 z-10 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60';
+const safeInlineImageTypes = new Set(['image/apng', 'image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/webp']);
 
 function ModalExpandImageComponent(props: ModalExpandImageComponentProps) {
 
@@ -26,6 +27,13 @@ function ModalExpandImageComponent(props: ModalExpandImageComponentProps) {
     const image = images[shownIndex];
     const objectUrl = useObjectUrl(image?.file);
     const imageCount = images.length;
+    const imageElement = <img className="block max-h-[90vh] max-w-[90vw] rounded-2xl" src={objectUrl} />;
+    let openUrl: string | undefined;
+    if (image?.cid) {
+        openUrl = `https://ipfs.idena.io/ipfs/${image.cid}`;
+    } else if (image && safeInlineImageTypes.has(image.file.type)) {
+        openUrl = objectUrl;
+    }
 
     useEffect(() => {
         if (imageCount < 2) {
@@ -47,9 +55,10 @@ function ModalExpandImageComponent(props: ModalExpandImageComponentProps) {
     };
 
     return (<>
-        <a className="block" href={image?.cid ? `https://ipfs.idena.io/ipfs/${image.cid}` : objectUrl} target="_blank" rel="noopener noreferrer">
-            <img className="block max-h-[90vh] max-w-[90vw] rounded-2xl" src={objectUrl} />
-        </a>
+        {/* SVG and unknown inline blobs must not open as top-level documents. */}
+        {openUrl ?
+            <a className="block" href={openUrl} target="_blank" rel="noopener noreferrer">{imageElement}</a> :
+            imageElement}
         {imageCount > 1 && <>
             <button type="button" aria-label="Previous picture" title="Previous picture" className={`${pageButtonClassName} left-2`} onClick={(e) => showOtherHandler(e, -1)}>
                 <ArrowLeftIcon className="size-5" />
