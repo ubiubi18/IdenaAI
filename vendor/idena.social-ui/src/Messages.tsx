@@ -6,7 +6,6 @@ import ConversationComponent from "./components/ConversationComponent";
 import ObjectUrlImageComponent from "./components/ObjectUrlImageComponent";
 import { isValidAddress } from "./logic/utils";
 import { resolveMessagingRecipient } from "./logic/messageRecipients";
-import { isDirectDeliveryAuthor, parseDirectDelivery } from "./logic/directDelivery";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import ComposerToolbarComponent from "./components/ComposerToolbarComponent";
 import { CloseIcon, UserPlusIcon } from "./components/icons";
@@ -96,14 +95,12 @@ function Messages() {
     const [addNewRecipient, setAddNewRecipient] = useState<string>('');
     const [loadingNewRecipient, setLoadingNewRecipient] = useState<boolean>(false);
     const [addressInvalid, setAddressInvalid] = useState<string>('');
-    const [importingDelivery, setImportingDelivery] = useState(false);
 
     const [recipients, setRecipients] = useState<string[]>([]);
     const recipientsRef = useRef(recipients);
     const postersAddressRef = useRef(postersAddress);
     const recipientInputRef = useRef<HTMLInputElement>(null);
     const mainTextareaRef = useRef<HTMLTextAreaElement>(null);
-    const deliveryFileInputRef = useRef<HTMLInputElement>(null);
     recipientsRef.current = recipients;
     postersAddressRef.current = postersAddress;
 
@@ -120,7 +117,6 @@ function Messages() {
     }, []);
 
     const addRecipient = async () => {
-        if (importingDelivery) return;
         try {
             setLoadingNewRecipient(true);
 
@@ -169,61 +165,6 @@ function Messages() {
         }
     };
 
-    const hasExistingDraft = () => Boolean(
-        recipientsRef.current.length ||
-        recipientInputRef.current?.value.trim() ||
-        mainTextareaRef.current?.value ||
-        postMediaAttachmentsRef.current['message-main']
-    );
-
-    const importFlipDelivery = async (file: File) => {
-        if (inputPostDisabled || messageSettingsInvalid || loadingNewRecipient || importingDelivery) return;
-        if (hasExistingDraft()) {
-            alert('Clear the current draft and recipients before importing a flip delivery.');
-            return;
-        }
-
-        setImportingDelivery(true);
-        try {
-            if (file.size > 2048) throw new Error('Flip delivery file exceeds 2048 bytes.');
-            const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-            const delivery = parseDirectDelivery(text);
-            if (!delivery) throw new Error('Invalid flip delivery file.');
-            if (!isDirectDeliveryAuthor(delivery, postersAddressRef.current)) {
-                throw new Error('This flip delivery belongs to a different author identity.');
-            }
-
-            const buyer = `0x${delivery.buyer}`;
-            const result = await resolveMessagingRecipient({
-                address: buyer,
-                posters: postersRef.current,
-                preferredSource: findPostsWithRef.current,
-                rpcClient: rpcClientRef.current,
-                indexerApiUrl: indexerApiUrlRef.current,
-            });
-            if (result.error) {
-                throw new Error(result.error === 'pubkey missing'
-                    ? 'Buyer public key is not published yet.'
-                    : 'Buyer recipient was not found.');
-            }
-            if (!isDirectDeliveryAuthor(delivery, postersAddressRef.current)) {
-                throw new Error('The active author identity changed during import.');
-            }
-            if (hasExistingDraft() || !mainTextareaRef.current) {
-                throw new Error('The message draft changed during import. Clear it before trying again.');
-            }
-
-            mainTextareaRef.current.value = delivery.text;
-            recipientsRef.current = [buyer];
-            setRecipients([buyer]);
-            mainTextareaRef.current.focus();
-        } catch (error) {
-            alert(error instanceof Error ? error.message : String(error));
-        } finally {
-            setImportingDelivery(false);
-        }
-    };
-
     const removeMediaHandler = (e: MouseEventLocal, location: string) => {
         e?.stopPropagation();
 
@@ -266,7 +207,7 @@ function Messages() {
                 <p className="text-[13px] text-ink-muted">To</p>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <input ref={recipientInputRef} className="form-field min-w-0 flex-1 text-[12px] md:text-[15px]" placeholder="Recipient address (0x...)" value={addNewRecipient} onChange={e => { setAddressInvalid(''); setAddNewRecipient(e.target.value); }} />
-                    <button type="button" className="btn-outline h-8 flex-none self-start px-4 text-[14px] sm:self-auto" disabled={loadingNewRecipient || importingDelivery} onClick={() => addRecipient()}>
+                    <button type="button" className="btn-outline h-8 flex-none self-start px-4 text-[14px] sm:self-auto" disabled={loadingNewRecipient} onClick={() => addRecipient()}>
                         <UserPlusIcon className="size-4" />
                         {loadingNewRecipient ? 'Loading...' : 'Add Recipient'}
                     </button>
@@ -287,14 +228,6 @@ function Messages() {
                     </div>)}
                 </div>
             </div>}
-            <input ref={deliveryFileInputRef} type="file" className="hidden" onChange={e => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = '';
-                if (file) void importFlipDelivery(file);
-            }} />
-            <button type="button" className="mb-2 text-accent text-[12px] hover:underline cursor-pointer disabled:opacity-50" disabled={inputPostDisabled || messageSettingsInvalid || loadingNewRecipient || importingDelivery} onClick={() => deliveryFileInputRef.current?.click()}>
-                {importingDelivery ? 'Importing...' : 'Import flip delivery'}
-            </button>
             <textarea
                 id='message-input-main'
                 ref={mainTextareaRef}
@@ -317,7 +250,7 @@ function Messages() {
                 onCopyTx={() => !inputPostDisabled && !submitting && !messageSettingsInvalid && localCopyMessageTxHandler('main')}
                 submitText={submittingMessage === 'main' ? 'Sending...' : 'Send'}
                 onSubmit={() => localSubmitMessageHandler('main')}
-                submitDisabled={inputPostDisabled || submitting || messageSettingsInvalid || importingDelivery}
+                submitDisabled={inputPostDisabled || submitting || messageSettingsInvalid}
             />
         </div>
         <div>
