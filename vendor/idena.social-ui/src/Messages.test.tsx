@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Messages from './Messages';
 import ComposerToolbarComponent from './components/ComposerToolbarComponent';
 
@@ -16,8 +16,8 @@ vi.mock('react', async importOriginal => {
         useReducer: () => [0, () => {}],
         useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
-            // The fifth state slot is the recipient list in Messages.
-            if (state.hookIndex++ !== 4) return [initial, () => {}];
+            // The fourth state slot is the recipient list in Messages.
+            if (state.hookIndex++ !== 3) return [initial, () => {}];
             return [state.recipients, (next: string[] | ((current: string[]) => string[])) => {
                 state.recipients = typeof next === 'function' ? next(state.recipients) : next;
             }];
@@ -45,13 +45,15 @@ const findSendButton = (node: any): any => {
 };
 
 describe('message composer retry', () => {
-    it.each(['rpc', 'idena-app'])('keeps the buyer recipient after handing off a %s send', async makePostsWith => {
-        const buyer = `0x${'b'.repeat(40)}`;
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each(['rpc', 'idena-app'])('keeps the recipient after handing off a %s send', async makePostsWith => {
+        const recipient = `0x${'b'.repeat(40)}`;
         state.hookIndex = 0;
-        state.recipients = [buyer];
+        state.recipients = [recipient];
         state.context = {
             makePostsWith,
-            postersRef: { current: { [buyer]: { pubkey: 'buyer-public-key' } } },
+            postersRef: { current: { [recipient]: { pubkey: 'recipient-public-key' } } },
             postMediaAttachmentsRef: { current: {} },
             postersAddress: `0x${'a'.repeat(40)}`,
             latestConversationActivity: [],
@@ -62,16 +64,19 @@ describe('message composer retry', () => {
             submitMessageHandler: vi.fn().mockResolvedValue(undefined),
         };
 
+        const alert = vi.fn();
+        vi.stubGlobal('alert', alert);
         const sendButton = findSendButton(Messages());
         expect(sendButton).toBeDefined();
         await sendButton.props.onClick();
 
-        expect(state.recipients).toEqual([buyer]);
+        expect(alert).not.toHaveBeenCalled();
+        expect(state.recipients).toEqual([recipient]);
         if (makePostsWith === 'rpc') {
-            expect(state.context.handleOpenRpcSendMessageModal).toHaveBeenCalledWith('main', [buyer], undefined);
+            expect(state.context.handleOpenRpcSendMessageModal).toHaveBeenCalledWith('main', [recipient], undefined);
             expect(state.context.submitMessageHandler).not.toHaveBeenCalled();
         } else {
-            expect(state.context.submitMessageHandler).toHaveBeenCalledWith('main', [buyer], undefined);
+            expect(state.context.submitMessageHandler).toHaveBeenCalledWith('main', [recipient], undefined);
         }
     });
 });
