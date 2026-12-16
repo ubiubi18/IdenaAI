@@ -17,8 +17,8 @@
     "main/index.js": "c871f5db570fc3a27c109550532fee0d422782fa0c789d50cbad41b2265a8db7",
     "main/node-artifact-policy.js": "b70bbbb2f717c6f44f9a5ba621ec10da38e7e24b01b0271a4bb11c3b4b38246b",
     "main/utils/fetch-client.js": "09db5ae64b17b9e882078c873deb708ab10313aecf965d2cacfb33d379764071",
-    "package-lock.json": "693ebc4666c92cef556f6f347f860353452b95a27c167427d8df57edfab2d414",
-    "package.json": "ba23b1d197f7c6ac68693a05356c9b611837ee9f538c5d204c54e4351be5e9af",
+    "package-lock.json": "7ec32a9b4a0018986714018aa6232b7a5ade09b57da0c889b111b8f37b8cb873",
+    "package.json": "f87b629dc125e844a24fc5c067a0aef09c1082aec0e3ba23d397daf29b781072",
     "scripts/build-node-from-sources.js": "ab6c733805ea6405b9c51bb474fe340c87d734ec8dfb614788138240dad5c5e2",
     "scripts/check-application-release-artifacts.js": "f09fc2d79dd4621cf7d74cc9d0ad2a49e7e6d2d95888d43eb0fe1d08ead440e2",
     "scripts/check-application-release-lock.js": "5f9d8f10dcf6776385d71f5cbc0ec0342f4c405867a3d1a9d45ba5a570a18686",
@@ -37,7 +37,7 @@
     "vendor/idena.social-contract/test-contract-runner/go.mod": "a7f0a310b8d656055782a3885a41b7b09b65a8aa2c9e8312fb6734dff56a616e",
     "vendor/idena.social-contract/test-contract-runner/go.sum": "eb3617996003910f48fc8e8003be44784a008a8cd72b2cb9daba3d46e314ade1",
     "vendor/idena.social-contract/yarn.lock": "93698049fdb7774bc878c6ec4460721bd428ab9c1dbba2195d724640f119e090",
-    "vendor/idena.social-ui/package-lock.json": "5d1786a49bbc0d44d0f9d378d7d763aa0bfe41fd487a464d222a98c0a4c4e882",
+    "vendor/idena.social-ui/package-lock.json": "a1083f5963f818f290ec7a2f56ae2b8c426317cc9ba31967638715bd6099caf6",
     "vendor/idena.social-ui/package.json": "8ab5fd6d109174a064369b8395675e3f47258ef14c229e97cf4c0be00c41cfe3"
   },
   "requiredTargets": [
