@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 24.22.1
       - name: Audit application dependencies
-        run: npm audit --package-lock-only --ignore-scripts --audit-level=moderate
+        run: node scripts/check-dependency-audit.js
       - name: Audit embedded social dependencies
         run: npm audit --package-lock-only --ignore-scripts --audit-level=moderate --prefix vendor/idena.social-ui
 
