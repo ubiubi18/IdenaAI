@@ -79,6 +79,10 @@ export default function VotingListPage() {
     },
   })
 
+  React.useEffect(() => {
+    send('UPDATE_SCOPE', {address, epoch})
+  }, [address, epoch, send])
+
   const {votings, filter, statuses, continuationToken, startingVotingRef} =
     current.context
 
@@ -147,7 +151,12 @@ export default function VotingListPage() {
             <Stack spacing={6} w="md" flex={1}>
               {current.matches('failure') && (
                 <FillPlaceholder>
-                  {current.context.errorMessage}
+                  <Stack align="center">
+                    <Text>{current.context.errorMessage}</Text>
+                    <Button onClick={() => send('REFRESH')}>
+                      {t('Retry')}
+                    </Button>
+                  </Stack>
                 </FillPlaceholder>
               )}
 

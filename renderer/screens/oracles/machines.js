@@ -131,7 +131,21 @@ export const votingListMachine = createMachine(
       showAll: false,
     },
     on: {
-      REFRESH: 'loading',
+      REFRESH: {
+        target: 'loading',
+        actions: assign({continuationToken: null}),
+      },
+      UPDATE_SCOPE: {
+        target: 'loading',
+        cond: (context, {address, epoch}) =>
+          context.address !== address || context.epoch !== epoch,
+        actions: assign({
+          address: (_, {address}) => address,
+          epoch: (_, {epoch}) => epoch,
+          continuationToken: null,
+          votings: [],
+        }),
+      },
       ERROR: {
         actions: ['onError'],
       },
@@ -139,6 +153,14 @@ export const votingListMachine = createMachine(
     initial: 'preload',
     states: {
       preload: {
+        on: {
+          UPDATE_SCOPE: {
+            actions: assign({
+              address: (_, {address}) => address,
+              epoch: (_, {epoch}) => epoch,
+            }),
+          },
+        },
         invoke: {
           src: 'preload',
           onDone: {
@@ -339,24 +361,28 @@ export const votingListMachine = createMachine(
 
         const votingDb = createSublevelDb(requestDb(), 'votings')
 
-        const prevLastVotingTimestamp = await (async () => {
-          try {
-            return await votingDb.get('lastVotingTimestamp')
-          } catch (error) {
-            if (error.notFound) {
-              return new Date(0)
-            }
-          }
-        })()
+        const prevLastVotingTimestamp = await votingDb
+          .get('lastVotingTimestamp')
+          .catch((error) => {
+            if (!error.notFound) throw error
+            return new Date(0).toISOString()
+          })
 
-        if (filter === VotingListFilter.Todo) {
-          const [{createTime}] = (await fetchLastOpenVotings({
+        if (filter === VotingListFilter.Todo && address && !continuationToken) {
+          const [latest] = await fetchLastOpenVotings({
             oracle: address,
             limit: 1,
-          })) ?? [{createTime: new Date(0)}]
+          })
 
-          await votingDb.put('lastVotingTimestamp', createTime)
-          await votingDb.put('prevLastVotingTimestamp', prevLastVotingTimestamp)
+          if (
+            new Date(latest?.createTime) > new Date(prevLastVotingTimestamp)
+          ) {
+            await votingDb.put('lastVotingTimestamp', latest.createTime)
+            await votingDb.put(
+              'prevLastVotingTimestamp',
+              prevLastVotingTimestamp
+            )
+          }
         }
 
         return {
@@ -375,9 +401,12 @@ export const votingListMachine = createMachine(
       },
       preload: async () => {
         try {
-          return JSON.parse(
-            await createSublevelDb(requestDb(), 'votings').get('filter')
-          )
+          const savedFilter = await createSublevelDb(requestDb(), 'votings', {
+            valueEncoding: 'json',
+          }).get('filter')
+          return typeof savedFilter === 'string'
+            ? JSON.parse(savedFilter)
+            : savedFilter
         } catch (error) {
           if (!error.notFound) throw new Error(error)
         }
@@ -1055,7 +1084,7 @@ export const createViewVotingMachine = (id, epoch, address) =>
             },
             onError: {
               target: 'invalid',
-              actions: [log()],
+              actions: ['setReadError', log()],
             },
           },
         },
@@ -1068,7 +1097,7 @@ export const createViewVotingMachine = (id, epoch, address) =>
             },
             onError: {
               target: 'invalid',
-              actions: [log()],
+              actions: ['setReadError', log()],
             },
           },
         },
@@ -1229,6 +1258,10 @@ export const createViewVotingMachine = (id, epoch, address) =>
     },
     {
       actions: {
+        setReadError: assign({
+          errorMessage: (_, {data}) =>
+            data?.message || 'Oracle voting unavailable',
+        }),
         applyVoting: assign((context, {data}) => {
           const nextContext = {
             ...context,
@@ -1298,10 +1331,9 @@ export const createViewVotingMachine = (id, epoch, address) =>
             .catch(() => null)),
           ...mapVoting(await fetchVoting({id, address})),
           id,
-          balanceUpdates: await fetchContractBalanceUpdates({
-            address,
-            contractAddress: id,
-          }),
+          balanceUpdates: address
+            ? await fetchContractBalanceUpdates({address, contractAddress: id})
+            : [],
         }),
         loadOwnerDeposit,
         ...votingServices(),

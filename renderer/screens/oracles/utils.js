@@ -36,6 +36,8 @@ export async function fetchVotings({
   limit = 20,
   ...params
 }) {
+  if (own && !address) return {result: [], continuationToken: null}
+
   const url = new URL(
     apiUrl(
       own ? `Address/${address}/OracleVotingContracts` : 'OracleVotingContracts'
@@ -58,16 +60,14 @@ export async function fetchVotings({
 }
 
 export async function fetchLastOpenVotings({oracle, limit = 11}) {
-  const {result, error} = await fetchVotings({
+  const {result} = await fetchVotings({
     oracle,
-    'states[]': [VotingStatus.Open].join(','),
+    'states[]': VotingStatus.Open,
     limit,
-    sortBy: 'timestamp',
+    sortby: 'timestamp',
   })
 
-  if (error) throw new Error(error.message)
-
-  return result
+  return result ?? []
 }
 
 export async function fetchContractTxs({
@@ -115,13 +115,17 @@ export async function fetchContractBalanceUpdates({
 }
 
 export async function fetchVoting({id, contractHash = id, address}) {
-  const {result, error} = await (
-    await fetch(
-      apiUrl(`OracleVotingContract/${contractHash}?oracle=${address}`)
-    )
-  ).json()
+  if (!contractHash) throw new Error('Oracle voting address is missing')
+  const url = apiUrl(`OracleVotingContract/${encodeURIComponent(contractHash)}`)
+  if (address) url.searchParams.set('oracle', address)
+
+  const response = await fetch(url)
+  const {result, error} = await response.json()
 
   if (error) throw new Error(error.message)
+  if (!response.ok)
+    throw new Error(`Oracle indexer returned HTTP ${response.status}`)
+  if (!result) throw new Error('Oracle voting was not found')
 
   return result
 }

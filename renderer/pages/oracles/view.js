@@ -197,7 +197,8 @@ export default function ViewVotingPage() {
     issuer,
   } = current.context
 
-  const isLoaded = !current.matches('loading')
+  const isLoaded =
+    !current.matches('loading') && !current.matches('loadOwnerDeposit')
 
   const sameString = (a) => (b) => areSameCaseInsensitive(a, b)
 
@@ -271,6 +272,26 @@ export default function ViewVotingPage() {
 
   const redirectDisclosure = useDisclosure()
   const [redirectUrl, setRedirectUrl] = React.useState()
+
+  if (current.matches('invalid')) {
+    return (
+      <Layout syncing={syncing} offline={offline}>
+        <Page pt={8}>
+          <Stack align="flex-start" role="alert">
+            <Heading size="md">{t('Could not load oracle voting')}</Heading>
+            <Text>{current.context.errorMessage}</Text>
+            <Button
+              onClick={() =>
+                send('RELOAD', {id, epoch, address: identity.address})
+              }
+            >
+              {t('Retry')}
+            </Button>
+          </Stack>
+        </Page>
+      </Layout>
+    )
+  }
 
   return (
     <>
