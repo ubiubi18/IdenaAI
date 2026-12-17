@@ -229,8 +229,8 @@ export default function Layout({
     params: {
       nonce_endpoint: nonceEndpoint,
       authentication_endpoint: authenticationEndpoint,
-      favicon_url: faviconUrl,
-      ...dnaSignInParams
+      callbackUrl,
+      token,
     },
   } = useDnaLinkMethod(DnaLinkMethod.SignIn, {
     onReceive: handleReceiveDnaSignInLink,
@@ -273,15 +273,15 @@ export default function Layout({
       )}
 
       {isValidDnaSignInUrls({
-        callbackUrl: dnaSignInParams.callbackUrl,
+        callbackUrl,
         nonceEndpoint,
         authenticationEndpoint,
       }) && (
         <DnaSignInDialog
           authenticationEndpoint={authenticationEndpoint}
           nonceEndpoint={nonceEndpoint}
-          faviconUrl={faviconUrl}
-          {...dnaSignInParams}
+          callbackUrl={callbackUrl}
+          token={token}
           {...dnaSignInDisclosure}
           onSignInError={failToast}
         />

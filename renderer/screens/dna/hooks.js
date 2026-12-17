@@ -30,13 +30,16 @@ export function useDnaLink({onInvalidLink}) {
 
   React.useEffect(() => {
     if (isValidDnaUrl(url)) {
-      setMethod(dnaLinkMethod(url))
+      const parsedMethod = dnaLinkMethod(url)
+      setMethod(parsedMethod)
 
       const {
         callback_url: callbackUrl,
         callback_format: callbackFormat,
         ...dnaQueryParams
-      } = extractQueryParams(url)
+      } = extractQueryParams(url, {
+        decodeAgain: parsedMethod !== DnaLinkMethod.SignIn,
+      })
 
       setParams({
         ...dnaQueryParams,
@@ -53,7 +56,7 @@ export function useDnaLink({onInvalidLink}) {
 
   React.useEffect(() => {
     if (url && !isValidDnaUrl(url)) {
-      global.logger.error('Receieved invalid dna url', url)
+      global.logger.error('Received invalid DNA URL')
       if (onInvalidLink) onInvalidLink(url)
     }
   }, [onInvalidLink, url])

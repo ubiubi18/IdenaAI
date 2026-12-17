@@ -1,15 +1,7 @@
 /* eslint-disable react/prop-types */
 import React from 'react'
 import {useTranslation} from 'react-i18next'
-import {
-  Alert,
-  AlertTitle,
-  Box,
-  Flex,
-  Image,
-  Stack,
-  Text,
-} from '@chakra-ui/react'
+import {Alert, AlertTitle, Box, Flex, Stack, Text} from '@chakra-ui/react'
 import {useIdentityState} from '../../shared/providers/identity-context'
 import {SecondaryButton, PrimaryButton} from '../../shared/components/button'
 import {
@@ -24,9 +16,7 @@ import {
   SimpleDnaDialogStat,
 } from './components'
 import {
-  startSession,
-  authenticate,
-  signNonce,
+  signInWithDna,
   isValidUrl,
   sendDna,
   DNA_SEND_CONFIRM_TRESHOLD,
@@ -60,7 +50,6 @@ export function DnaSignInDialog({
   authenticationEndpoint,
   nonceEndpoint,
   callbackUrl,
-  faviconUrl,
   onSignInError,
   onClose,
   ...props
@@ -68,23 +57,10 @@ export function DnaSignInDialog({
   const {t} = useTranslation()
 
   const initialRef = React.useRef()
+  const inFlight = React.useRef(false)
+  const [isSigningIn, setIsSigningIn] = React.useState(false)
 
   const {address} = useIdentityState()
-
-  const callbackUrlObject = React.useMemo(() => {
-    try {
-      return new URL(callbackUrl)
-    } catch {
-      return null
-    }
-  }, [callbackUrl])
-
-  const callbackFaviconUrl = React.useMemo(
-    () =>
-      faviconUrl ||
-      (callbackUrlObject && new URL('favicon.ico', callbackUrlObject.origin)),
-    [callbackUrlObject, faviconUrl]
-  )
 
   if (
     !isValidDnaSignInUrls({
@@ -95,11 +71,16 @@ export function DnaSignInDialog({
   )
     return null
 
+  const site = new URL(callbackUrl)
+  const cancel = () => {
+    if (!inFlight.current) onClose()
+  }
+
   return (
     <DnaDialog
       initialFocusRef={initialRef}
       title={t('Login confirmation')}
-      onClose={onClose}
+      onClose={cancel}
       {...props}
     >
       <DialogBody>
@@ -110,70 +91,47 @@ export function DnaSignInDialog({
             )}
           </Text>
           <Stack spacing="px" borderRadius="lg" overflow="hidden">
-            <MediaDnaDialogStat
-              label={t('Website')}
-              value={callbackUrlObject.hostname || callbackUrl}
-            >
-              {callbackFaviconUrl ? (
-                <Image
-                  src={callbackFaviconUrl}
-                  ignoreFallback
-                  borderRadius="md"
-                  h={10}
-                  w={10}
-                />
-              ) : (
-                <GlobeIcon color="blue.500" boxSize="10" />
-              )}
+            <MediaDnaDialogStat label={t('Website')} value={site.host}>
+              <GlobeIcon color="blue.500" boxSize="10" />
             </MediaDnaDialogStat>
             <MediaDnaDialogStat label={t('My address')} value={address}>
               <DnaDialogAvatar address={address} />
             </MediaDnaDialogStat>
-            <SimpleDnaDialogStat label={t('Token')} value={token} />
           </Stack>
         </Stack>
       </DialogBody>
       <DialogFooter>
-        <SecondaryButton onClick={onClose}>{t('Cancel')}</SecondaryButton>
+        <SecondaryButton onClick={cancel} isDisabled={isSigningIn}>
+          {t('Cancel')}
+        </SecondaryButton>
         <PrimaryButton
           maxH={8}
           maxW={48}
           overflow="hidden"
           wordBreak="break-all"
           ref={initialRef}
+          isLoading={isSigningIn}
           onClick={async () => {
-            if (
-              !isValidDnaSignInUrls({
+            if (inFlight.current) return
+            inFlight.current = true
+            setIsSigningIn(true)
+            try {
+              await signInWithDna({
+                token,
+                address,
                 callbackUrl,
                 nonceEndpoint,
                 authenticationEndpoint,
               })
-            ) {
-              if (onSignInError) onSignInError('Invalid sign-in URL')
+              global.openExternal(site.href)
+            } catch {
+              // Site-supplied errors can reflect session data; do not log them.
+              if (onSignInError) onSignInError(t('Sign-in failed'))
+            } finally {
+              inFlight.current = false
+              setIsSigningIn(false)
               onClose()
-              return
             }
-
-            startSession(nonceEndpoint, {
-              token,
-              address,
-            })
-              .then(signNonce)
-              .then((signature) =>
-                authenticate(authenticationEndpoint, {
-                  token,
-                  signature,
-                })
-              )
-              .then(() => {
-                if (isValidUrl(callbackUrl)) global.openExternal(callbackUrl)
-                else onSignInError('Invalid callback URL')
-              })
-              .catch(({message}) => {
-                global.logger.error(message)
-                if (onSignInError) onSignInError(message)
-              })
-              .finally(onClose)
           }}
         >
           {t('Confirm')}

@@ -1,9 +1,12 @@
 import apiClient from '../../shared/api/api-client'
 import {
   authenticate,
+  dnaLinkMethod,
+  extractQueryParams,
   isValidDnaSignInUrls,
   isValidDnaUrl,
   signNonce,
+  signInWithDna,
   startSession,
 } from './utils'
 
@@ -17,8 +20,12 @@ const validUrls = {
   authenticationEndpoint: 'https://login.example.test/authenticate',
 }
 
-function signInLink({callbackUrl, nonceEndpoint, authenticationEndpoint}) {
-  const link = new URL('dna://request//signin/v1')
+function signInLink(
+  {callbackUrl, nonceEndpoint, authenticationEndpoint},
+  scheme = 'dna://signin/v1'
+) {
+  const link = new URL(scheme)
+  link.searchParams.set('token', 'synthetic-session-token')
   if (callbackUrl !== undefined)
     link.searchParams.set('callback_url', callbackUrl)
   if (nonceEndpoint !== undefined)
@@ -46,6 +53,34 @@ describe('DNA sign-in URL boundary', () => {
   it('accepts a valid HTTPS sign-in with three same-origin URLs', () => {
     expect(isValidDnaSignInUrls(validUrls)).toBe(true)
     expect(isValidDnaUrl(signInLink(validUrls))).toBe(true)
+    expect(dnaLinkMethod(signInLink(validUrls))).toBe('signin')
+    expect(
+      isValidDnaUrl(signInLink(validUrls, 'dna://request//signin/v1'))
+    ).toBe(true)
+    expect(dnaLinkMethod('dna://send/v1?amount=1')).toBe('send')
+    expect(dnaLinkMethod('dna:////vote/v1')).toBe('vote')
+  })
+
+  it('rejects missing or ambiguous sign-in fields and unsupported URL versions', () => {
+    const link = new URL(signInLink(validUrls))
+    link.searchParams.append('nonce_endpoint', validUrls.nonceEndpoint)
+    expect(isValidDnaUrl(link)).toBe(false)
+    link.searchParams.delete('nonce_endpoint')
+    link.searchParams.set('nonce_endpoint', validUrls.nonceEndpoint)
+    link.searchParams.delete('token')
+    expect(isValidDnaUrl(link)).toBe(false)
+    expect(isValidDnaUrl(signInLink(validUrls, 'dna://signin/v2'))).toBe(false)
+    expect(isValidDnaUrl(signInLink(validUrls, 'https://signin/v1'))).toBe(
+      false
+    )
+  })
+
+  it('keeps URL-encoded characters inside the website callback', () => {
+    const callbackUrl = 'https://login.example.test/callback?next=%2Fwelcome'
+    const link = signInLink({...validUrls, callbackUrl})
+    expect(extractQueryParams(link, {decodeAgain: false}).callback_url).toBe(
+      callbackUrl
+    )
   })
 
   it.each([
@@ -62,6 +97,7 @@ describe('DNA sign-in URL boundary', () => {
     ],
     ['missing callback', {callbackUrl: undefined}],
     ['malformed callback', {callbackUrl: 'https://%'}],
+    ['callback credentials', {callbackUrl: 'https://user@login.example.test/'}],
   ])('rejects %s before opening the sign-in dialog', (_, change) => {
     const urls = {...validUrls, ...change}
     expect(isValidDnaSignInUrls(urls)).toBe(false)
@@ -97,6 +133,65 @@ describe('DNA sign-in URL boundary', () => {
       validUrls.authenticationEndpoint,
       expect.objectContaining({method: 'POST', redirect: 'error'})
     )
+  })
+
+  const request = {
+    ...validUrls,
+    token: 'test-token',
+    address: `0x${'a'.repeat(40)}`,
+  }
+  const signature = `0x${'b'.repeat(130)}`
+
+  it('rejects a host-bound challenge for a different website before signing', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({data: {nonce: 'signin-other.example/synthetic'}})
+      )
+    await expect(signInWithDna(request)).rejects.toThrow('does not match')
+    expect(apiClient).not.toHaveBeenCalled()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('signs and submits a same-host challenge only once per wallet process', async () => {
+    const nonce = 'signin-login.example.test/synthetic-one'
+    const post = jest.fn().mockResolvedValue({data: {result: signature}})
+    apiClient.mockReturnValue({post})
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({data: {nonce}}))
+      .mockResolvedValueOnce(jsonResponse({data: {authenticated: true}}))
+      .mockResolvedValueOnce(jsonResponse({data: {nonce}}))
+
+    await expect(signInWithDna(request)).resolves.toBeUndefined()
+    await expect(
+      signInWithDna({...request, token: 'new-token'})
+    ).rejects.toThrow('already used')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith(
+      '/',
+      expect.objectContaining({method: 'dna_sign', params: [nonce]})
+    )
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      2,
+      validUrls.authenticationEndpoint,
+      expect.objectContaining({
+        body: JSON.stringify({token: request.token, signature}),
+        redirect: 'error',
+      })
+    )
+  })
+
+  it('retains the standard opaque nonce flow', async () => {
+    const nonce = 'signin-0652c409-17ef-4ad6-b580-3faaefcc204d'
+    const post = jest.fn().mockResolvedValue({data: {result: signature}})
+    apiClient.mockReturnValue({post})
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({data: {nonce}}))
+      .mockResolvedValueOnce(jsonResponse({data: {authenticated: true}}))
+    await expect(signInWithDna(request)).resolves.toBeUndefined()
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('does not sign a nonce when a synthetic redirect is rejected', async () => {

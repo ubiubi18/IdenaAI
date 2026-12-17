@@ -37,6 +37,12 @@ To try an off-chain benchmark, open **Settings → AI → Open off-chain benchma
 
 `npm run setup:sources` fetches pinned node and Wasm sources into ignored directories. Keep source mirrors, model weights, runtime profiles, and build output out of commits; use Git LFS or release artifacts for large files.
 
+## Sign in to a website with Idena
+
+Packaged IdenaAI can open [Idena v1 sign-in links](https://docs.idena.io/docs/developer/desktop/dna-url#3-sign-in-with-idena) from participating websites. This is optional wallet authentication for a website, not a login requirement for IdenaAI. In the confirmation dialog, check the website and account before approving. IdenaAI shares the public address and a challenge signature; it does not export the node key.
+
+This flow requires one HTTPS origin for the callback and both auth endpoints. It checks the host on domain-bound challenges and refuses to sign a challenge again within the current wallet session. Legacy opaque challenges remain supported and do not cryptographically name their website. Websites must issue short-lived, single-use challenges and enforce that the token, address and challenge belong to the same login session.
+
 ## Security and legacy-chain compatibility
 
 - Start with a separate app profile and off-chain data. Autosolve can submit real answers on-chain. Back up any identity before changing its runtime, and never use a valuable identity for an initial experiment.
