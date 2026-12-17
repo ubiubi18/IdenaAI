@@ -1,7 +1,9 @@
-import type { Poster } from './asyncUtils';
+import type { FetchedPoster, Poster } from './asyncUtils';
 import { getDb, POSTERS_STORE } from './db';
 
 export const POSTER_TTL_MS = 24 * 60 * 60 * 1000;
+// An incomplete poster is looked up again on its next sighting after this.
+export const POSTER_RETRY_MS = 5 * 60 * 1000;
 
 export const loadPostersCache = async () => {
     const storedPosters = {} as Record<string, Poster>;
@@ -46,8 +48,29 @@ export const clearPostersCache = async () => {
     }
 };
 
+// A lookup's parts that failed to load (a slow IPFS read, a node or indexer error) keep what was known before, or else
+// show as missing, and the poster is marked incomplete. Cached as they came, they'd hide a profile picture for a day.
+export const completePoster = (fetched: FetchedPoster, previous?: Poster): Poster => {
+    const incomplete = fetched.state === undefined || fetched.age === undefined || fetched.name === undefined
+        || fetched.bio === undefined || fetched.picture === undefined || !fetched.robohash1 || !fetched.robohash5;
+    // Nothing read before it either, neither a picture nor its absence: the profile page offers a retry.
+    const pictureUnavailable = fetched.picture === undefined && (previous?.picture === undefined || !!previous.pictureUnavailable);
+
+    return {
+        ...fetched,
+        state: fetched.state ?? previous?.state ?? 'Not validated',
+        age: fetched.age ?? previous?.age ?? 0,
+        name: fetched.name ?? previous?.name ?? '',
+        bio: fetched.bio ?? previous?.bio ?? '',
+        picture: fetched.picture !== undefined ? fetched.picture : previous?.picture ?? null,
+        robohash1: fetched.robohash1 ?? previous?.robohash1,
+        robohash5: fetched.robohash5 ?? previous?.robohash5,
+        ...(incomplete ? { incomplete } : {}),
+        ...(pictureUnavailable ? { pictureUnavailable } : {}),
+    };
+};
+
 export const isPosterMissingOrStale = (poster?: Poster) => {
-    return !poster?.address || !poster.fetchedAt || Date.now() - poster.fetchedAt > POSTER_TTL_MS
-        // Cached before profile lookups existed: refetch once to pick up the name, bio and picture.
-        || poster.name === undefined || poster.bio === undefined || poster.picture === undefined;
+    const maxAge = poster?.incomplete ? POSTER_RETRY_MS : POSTER_TTL_MS;
+    return !poster?.address || !poster.fetchedAt || Date.now() - poster.fetchedAt > maxAge;
 };

@@ -14,7 +14,7 @@
     "main/ai-providers/url-policy.js": "1ad2148fd47186952f51dc3c5d0ba6792b0f7ae305234b5b3be9dda0ec3e4035",
     "main/application-release-policy.js": "58f375447eae9cfb15f44ea563f1b69699665471adf9478e185d3f878ac76aca",
     "main/idena-node.js": "a576c501757a1e33debfa2e925b47ed9bb4ee39d5fe005337895061016ea4881",
-    "main/index.js": "d5f173d3a23081bbd1828a162c384639d14b084e0556fff4768b4d6caae8c67b",
+    "main/index.js": "26a7b4805849d9ec6ad933bd4354e786290f7dfe4dbb1e022371ed5440dc42ba",
     "main/node-artifact-policy.js": "b70bbbb2f717c6f44f9a5ba621ec10da38e7e24b01b0271a4bb11c3b4b38246b",
     "main/utils/fetch-client.js": "09db5ae64b17b9e882078c873deb708ab10313aecf965d2cacfb33d379764071",
     "package-lock.json": "a2f5dc01d3394ee8f68644faa30af40a1544eeed6c6c37334f3f071c137a44f5",
@@ -33,12 +33,12 @@
     "scripts/prepare-node-approval.js": "bc0160fb26b78e2e26548785d5c505935efef969933d8893dfe6fa243071639f",
     "scripts/run-electron-builder.js": "e9cf52e33c13776a33b679ff802a726bdfe1b91ab873ba4cd15cfe2854e581c6",
     "scripts/source-manifest.json": "4c2876a293a449b8c8a735e5a243923e0a10b9ef576b1e9125767d1831cfc2da",
-    "vendor/idena.social-contract/package.json": "85115a1a8471fd9c4f828f557351c2dee7cc1d7e3c39f157c8e33041b8b31fe3",
+    "vendor/idena.social-contract/package.json": "5a14a49db82f1448391dc8f4968b39e0782a1be59db1b09258949c434dc13c99",
     "vendor/idena.social-contract/test-contract-runner/go.mod": "a7f0a310b8d656055782a3885a41b7b09b65a8aa2c9e8312fb6734dff56a616e",
     "vendor/idena.social-contract/test-contract-runner/go.sum": "eb3617996003910f48fc8e8003be44784a008a8cd72b2cb9daba3d46e314ade1",
-    "vendor/idena.social-contract/yarn.lock": "93698049fdb7774bc878c6ec4460721bd428ab9c1dbba2195d724640f119e090",
-    "vendor/idena.social-ui/package-lock.json": "757e728862e97f80393b5937d12fcbbba97ba8b42af2c0bff3af932499c7c34a",
-    "vendor/idena.social-ui/package.json": "8ab5fd6d109174a064369b8395675e3f47258ef14c229e97cf4c0be00c41cfe3"
+    "vendor/idena.social-contract/yarn.lock": "718c15851060d1e438fdd1fa8bfbaac41ee12e4af1c3a129cae74eaf01e65c82",
+    "vendor/idena.social-ui/package-lock.json": "8432e1802b35fa902b777a767fca4ad597193af0422983a8df81a9423de1dcaa",
+    "vendor/idena.social-ui/package.json": "900f8c7acc1afeb321507f1b523140bcd7545aabef54f2584b2ef682f428949c"
   },
   "requiredTargets": [
     "darwin-arm64",

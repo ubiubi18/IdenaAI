@@ -1,48 +1,27 @@
 import { getDisplayAddressShort, getDisplayDateTime, getDisplayTimeAgo, getIdentityStatus, getMessageLines, getProfilePic, likeEmoji } from "../logic/utils";
-import { initDomSettings, type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostDomSettings, type PostMediaAttachment } from "../App.exports";
-import { getChildPostIds, hasRetryableMediaError, type Message, type Poster } from "../logic/asyncUtils";
+import { initDomSettings, messagePrefix, SET_NEW_POSTS_ADDED_DELAY, type MouseEventLocal, type PostDomSettings } from "../App.exports";
+import { useAppContext } from "../AppContext";
+import { getChildPostIds, getMediaFile, getPlaceholderPoster, hasRetryableMediaError, type Message } from "../logic/asyncUtils";
+import * as preV7 from "../logic/preV7";
+import { getMediaKind } from "../logic/media";
 import { useLocation, useNavigate } from "react-router";
-import { useReducer, useState } from "react";
+import { Fragment, useReducer, useState } from "react";
+import MediaComponent from "./MediaComponent";
+import MediaRetryButtonComponent from "./MediaRetryButtonComponent";
 import OneOnOneConversationHeaderComponent from "./OneOnOneConversationHeaderComponent";
 import GroupConversationHeaderComponent from "./GroupConversationHeaderComponent";
 import ObjectUrlImageComponent from "./ObjectUrlImageComponent";
-import MediaRetryButtonComponent from "./MediaRetryButtonComponent";
-import { DIRECT_V4_CONTRACT, isDirectDeliveryAuthor, isDirectDeliveryBuyer, parseDirectDelivery } from "../logic/directDelivery";
-import { createDesktopDirectCheckClient, createDesktopDirectReceiveClient, isEmbeddedDesktopFrame, readDesktopBootstrap } from "../logic/desktopBootstrap";
 import ComposerToolbarComponent from "./ComposerToolbarComponent";
+import LoginPromptComponent from './LoginPromptComponent';
 import { CloseIcon, HeartIcon, ReplyIcon } from "./icons";
 import { cacheMessageReadStatus } from "../logic/messageReadStatusStore";
+import BannedLabelComponent from './BannedLabelComponent';
+import { getAddressBan, getPostHiddenStatus, isAddressBanned, moderationConfig } from '../logic/moderation';
+import { DIRECT_V4_CONTRACT, isDirectDeliveryAuthor, isDirectDeliveryBuyer, parseDirectDelivery } from '../logic/directDelivery';
+import { createDesktopDirectCheckClient, createDesktopDirectReceiveClient, isEmbeddedDesktopFrame, readDesktopBootstrap } from '../logic/desktopBootstrap';
 
 type ConversationComponentProps = {
     conversationKey: string,
-    postersAddress: string,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    conversationsRef: React.RefObject<Record<string, Conversation>>,
-    messagesRef: React.RefObject<Record<string, Message>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    messageSettingsInvalid: boolean,
-    copyMessageTxHandler: (location: string, recipients: string[], replyToMessageId?: string | undefined) => Promise<void>,
-    submitMessageHandler: (location: string, recipients: string[], replyToMessageId?: string) => Promise<void>,
-    submitMessageLikeHandler: (emoji: string, location: string, recipients: string[], replyToMessageId: string) => Promise<void>,
-    makePostsWith: string,
-    handleOpenRpcSendMessageModal: (location: string, recipients: string[], replyToMessageId?: string | undefined) => void,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
-    handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryMessageMediaHandler: (messageId: string) => Promise<boolean>,
-    submittingMessage: string,
-    submittingLike: string,
-    messagePrefix: string,
-    messageReadStatusRef: React.RefObject<Map<string, boolean>>,
-    unreadMessagesThisVisitRef: React.RefObject<Map<string, string>>,
     isConversationOutlet?: boolean,
 };
 
@@ -53,6 +32,10 @@ function ConversationComponent(props: ConversationComponentProps) {
 
     const {
         conversationKey,
+        isConversationOutlet,
+    } = props;
+
+    const {
         postersAddress,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
@@ -64,13 +47,12 @@ function ConversationComponent(props: ConversationComponentProps) {
         setBrowserStateHistorySettings,
         inputPostDisabled,
         submitting,
-        messageSettingsInvalid,
-        copyMessageTxHandler,
+        messagingDisabled,
+        sessionVerified,
         submitMessageHandler,
         submitMessageLikeHandler,
-        makePostsWith,
+        loginMethod,
         handleOpenRpcSendMessageModal,
-        SET_NEW_POSTS_ADDED_DELAY,
         handleOpenLikesModal,
         handleSubmitPubkeyModal,
         handleOpenAddMediaModal,
@@ -78,11 +60,11 @@ function ConversationComponent(props: ConversationComponentProps) {
         retryMessageMediaHandler,
         submittingMessage,
         submittingLike,
-        messagePrefix,
         messageReadStatusRef,
         unreadMessagesThisVisitRef,
-        isConversationOutlet,
-    } = props as ConversationComponentProps;
+        moderatorRole,
+        handleOpenModerationSheet,
+    } = useAppContext();
 
     const [, forceUpdate] = useReducer(x => x + 1, 0);
     const [directCheckStatus, setDirectCheckStatus] = useState<Record<string, string>>({});
@@ -119,7 +101,7 @@ function ConversationComponent(props: ConversationComponentProps) {
     const setDiscussReplyToPostIdHandler = (conversationKey: string, discussReplyToPostId?: string) => {
         setPostDomSettings(conversationKey, { discussReplyToPostId }, true);
 
-        if (inputPostDisabled || submitting || messageSettingsInvalid) {
+        if (inputPostDisabled || submitting || messagingDisabled) {
             return;
         }
 
@@ -136,21 +118,17 @@ function ConversationComponent(props: ConversationComponentProps) {
         forceUpdate();
     };
 
-    const localCopyMessageTxHandler = async (location: string, recipients: string[], replyToMessageId?: string) => {
-        copyMessageTxHandler(location, recipients, replyToMessageId);
-    };
-
     const localSubmitMessageHandler = async (location: string, recipients: string[], replyToMessageId?: string) => {
-        if (inputPostDisabled || submitting || messageSettingsInvalid) {
+        if (inputPostDisabled || submitting || messagingDisabled) {
             return;
         }
 
-        if (recipients.some(recipient => !postersRef.current[recipient]?.pubkey)) {
-            alert('Recipient public key missing');
+        if (kind !== 'public' && recipients.some(recipient => !postersRef.current[recipient]?.pubkey)) {
+            alert('Recipient pubkey missing');
             return;
         }
 
-        makePostsWith === 'rpc' ? handleOpenRpcSendMessageModal(location, recipients, replyToMessageId) : submitMessageHandler(location, recipients, replyToMessageId);
+        loginMethod === 'rpc' ? handleOpenRpcSendMessageModal(location, recipients, kind, replyToMessageId) : submitMessageHandler(location, recipients, kind, replyToMessageId);
 
         const conversation = conversationsRef.current[location];
         if (conversation) {
@@ -159,11 +137,11 @@ function ConversationComponent(props: ConversationComponentProps) {
     };
 
     const localSubmitLikeHandler = async (location: string, recipients: string[], replyToMessageId: string) => {
-        if (inputPostDisabled || submitting || messageSettingsInvalid) {
+        if (inputPostDisabled || submitting || messagingDisabled || preV7.isId(replyToMessageId)) {
             return;
         }
 
-        await submitMessageLikeHandler(likeEmoji, location, recipients, replyToMessageId);
+        await submitMessageLikeHandler(likeEmoji, location, recipients, kind, replyToMessageId);
     };
 
     const toggleShowConversationHandler = (e: MouseEventLocal, conversationKey: string) => {
@@ -174,8 +152,8 @@ function ConversationComponent(props: ConversationComponentProps) {
 
         if (!newRepliesHidden) {
             setTimeout(() => {
-                const messageInputTextareaElement = document.getElementById(`message-input-${conversationKey}`) as HTMLTextAreaElement;
-                messageInputTextareaElement.focus();
+                const messageInputTextareaElement = document.getElementById(`message-input-${conversationKey}`) as HTMLTextAreaElement | null;
+                messageInputTextareaElement?.focus();
             }, SET_NEW_POSTS_ADDED_DELAY);
         }
     };
@@ -188,19 +166,19 @@ function ConversationComponent(props: ConversationComponentProps) {
     };
 
     const conversation = conversationsRef.current[conversationKey];
-
-    if (!conversation) {
-        return (
-            <div className="rounded-md border border-line bg-surface px-4 py-5 text-[13px] text-ink-muted" role="status">
-                This conversation is not available yet. It may still be loading, or the link may no longer be valid.
-            </div>
-        );
-    }
-
-    const messages = conversation.messages
-        .map((messageId) => messagesRef.current[messageId])
-        .filter((message): message is Message => Boolean(message) && !message.isLike);
+    // Moderators hide a public message as a post; they can't read private ones.
+    const isHiddenPublicMessage = (message: Message) => message.kind === 'public' && !!getPostHiddenStatus({
+        postId: message.messageId, poster: message.sender, txHash: message.txHash, timestamp: message.timestamp,
+        isLike: false, postLevel: '', replyToPostId: '', channelPostId: '',
+    });
+    const messages = conversation.messages.map((messageId) => messagesRef.current[messageId]).filter(message => message && !message.isLike && !isHiddenPublicMessage(message));
     const participants = conversation.participants;
+    // Fixed when the conversation started (getConversationKey): replies are of its kind.
+    const kind = conversation.kind;
+    const ownAddress = postersAddress.toLowerCase();
+    const isParticipant = participants.includes(ownAddress);
+    // Anyone can name anyone in a public conversation: until you reply there, it's a request, not yours.
+    const isPublicRequest = kind === 'public' && isParticipant && !messages.some((message) => message.sender === ownAddress);
 
     const newMessagesCount = messages.filter(message => messageReadStatusRef.current.get(message.messageId) === false || unreadMessagesThisVisitRef.current.get(message.messageId) === location.pathname).length;
     const showNewMessages = !isConversationOutlet && !!newMessagesCount;
@@ -209,15 +187,15 @@ function ConversationComponent(props: ConversationComponentProps) {
     if (!participantsExcludingSelf.length) {
         participantsExcludingSelf.push(postersAddress.toLowerCase());
     }
-    const conversationPartners = participantsExcludingSelf.map(participant => postersRef.current[participant]);
+    const conversationPartners = participantsExcludingSelf.map(participant => postersRef.current[participant] ?? getPlaceholderPoster(participant));
 
-    if (conversationPartners.some(partner => !partner)) {
-        return (
-            <div className="rounded-md border border-line bg-surface px-4 py-5 text-[13px] text-ink-muted" role="status">
-                Conversation participant details are still loading.
-            </div>
-        );
-    }
+    const partner = conversationPartners.length === 1 && participantsExcludingSelf[0].toLowerCase() !== postersAddress.toLowerCase() ? participantsExcludingSelf[0].toLowerCase() : undefined;
+    const partnerActions = isConversationOutlet && partner && moderationConfig
+        ? [
+            ...(!isAddressBanned(partner) && getAddressBan(postersAddress)?.source !== 'contract' ? [{ label: 'Report', request: { kind: 'reportAccount' as const, address: partner } }] : []),
+            ...(moderatorRole ? [{ label: 'Moderate', request: { kind: 'moderate' as const, address: partner } }] : []),
+        ]
+        : [];
 
     const postDomSettingsItem = getPostDomSettings(conversationKey);
     const discussReplyToPostId = postDomSettingsItem.discussReplyToPostId;
@@ -225,7 +203,8 @@ function ConversationComponent(props: ConversationComponentProps) {
 
     const showReplies = !postDomSettingsItem.repliesHidden;
 
-    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`];
+    // a message holds one media
+    const postMediaAttachment = postMediaAttachmentsRef.current[`message-${conversationKey}`]?.[0];
 
     return <>
         <div className={`flex flex-col gap-1 border-b border-line px-4 py-3 ${showNewMessages ? 'bg-btn/50' : ''} ${!isConversationOutlet ? 'cursor-pointer' : ''}`} onClick={() => handleConversationClick(conversationKey)}>
@@ -233,14 +212,20 @@ function ConversationComponent(props: ConversationComponentProps) {
                 ? <OneOnOneConversationHeaderComponent conversationPartner={conversationPartners[0]} handleSubmitPubkeyModal={handleSubmitPubkeyModal} />
                 : <GroupConversationHeaderComponent conversationPartners={conversationPartners} handleSubmitPubkeyModal={handleSubmitPubkeyModal} />}
             <div className={`flex items-center gap-2 ${conversationPartners.length === 1 ? 'ml-[52px]' : ''}`}>
+                {kind !== 'private' && <span className={`flex h-[18px] items-center rounded-full px-1.5 text-[11px]/none font-bold ${kind === 'public' ? 'bg-accent/15 text-accent' : 'bg-ink/10 text-ink-muted'}`} title={kind === 'public' ? 'Anyone can read this conversation.' : 'Anyone can see who this conversation is between.'}>
+                    <span className="[text-box:trim-both_cap_alphabetic]">{kind === 'public' ? (isPublicRequest ? 'Public · Request' : 'Public') : 'Recipients shown'}</span>
+                </span>}
                 <button type="button" className="cursor-pointer text-[13px] text-link hover:underline" onClick={(e) => toggleShowConversationHandler(e, conversationKey)}>Messages ({messages.length})</button>
                 {showNewMessages && <span className="flex h-[18px] items-center rounded-full bg-btn-hover px-1.5 text-[11px]/none font-bold text-btn-ink">
                     <span className="[text-box:trim-both_cap_alphabetic]">{newMessagesCount} new</span>
                 </span>}
+                {partnerActions.length > 0 && <span className="ml-auto flex gap-3">
+                    {partnerActions.map((action) => <button key={action.label} type="button" className="cursor-pointer text-[13px] text-ink-muted hover:text-ink hover:underline" onClick={(e) => handleOpenModerationSheet(e, action.request)}>{action.label}</button>)}
+                </span>}
             </div>
         </div>
-        {showReplies && <div className="border-b border-line">
-            <ul className="flex flex-col flex-col-reverse gap-3 max-h-100 overflow-y-auto scrollbar-thin px-4 py-3">
+        {showReplies && <div className={`border-b border-line ${isConversationOutlet ? 'flex grow flex-col' : ''}`}>
+            <ul className={`flex flex-col flex-col-reverse gap-3 ${isConversationOutlet ? 'min-h-50 grow basis-0' : 'max-h-100'} overflow-y-auto scrollbar-thin px-4 py-3`}>
                 {messages.map((message) => {
                     const posterDisplayAddress = getDisplayAddressShort(message.sender, postersRef.current[message.sender]);
                     const posterStake = message.sendersDetails_atTimeOfMessage.stake;
@@ -249,18 +234,19 @@ function ConversationComponent(props: ConversationComponentProps) {
                     const posterPic = getProfilePic(postersRef.current[message.sender], posterState);
                     const { displayDate, displayTime } = getDisplayDateTime(message.timestamp);
                     const { messageLines } = getMessageLines(message.message);
-                    const delivery = typeof message.message === 'string' ? parseDirectDelivery(message.message) : null;
-                    const replyToMessage = messagesRef.current[message.replyToMessageId];
-                    const replyToMessagePosterPic = getProfilePic(postersRef.current[replyToMessage?.sender], replyToMessage?.sendersDetails_atTimeOfMessage.state);
+                    const delivery = kind === 'private' && typeof message.message === 'string' ? parseDirectDelivery(message.message) : null;
+                    // Quoted only from the same conversation: a private message is never shown inside a public one.
+                    const replyToMessageCandidate = messagesRef.current[message.replyToMessageId];
+                    const replyToMessage = replyToMessageCandidate?.conversationKey === message.conversationKey ? replyToMessageCandidate : undefined;
+                    const replyToMessagePosterPic = getProfilePic(postersRef.current[replyToMessage?.sender ?? ''], replyToMessage?.sendersDetails_atTimeOfMessage.state);
                     const awaitingReplyToMessage = message.replyToMessageId && !replyToMessage;
 
                     const messageParentId = messagePrefix + message.messageId;
                     const repliesToThisMessage = [ ...getChildPostIds(messageParentId, replyPostsTreeRef.current).reverse(), ...getChildPostIds(messageParentId, deOrphanedReplyPostsTreeRef.current) ];
-                    const replyMessages = repliesToThisMessage.map(replyMessageId => messagesRef.current[replyMessageId]).filter(Boolean);
+                    const replyMessages = repliesToThisMessage.map(replyMessageId => messagesRef.current[replyMessageId]);
                     const replyLikes = replyMessages.filter(replyMessage => replyMessage.isLike);
 
                     const isOwnMessage = message.sender === postersAddress.toLowerCase();
-                    const messageImage = message.image && <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto cursor-pointer rounded-2xl border border-line" file={message.image} onClick={(e) => handleExpandImageModal(e, message.image!, message.cid)} />;
 
                     if (messageReadStatusRef.current.get(message.messageId) === false) {
                         unreadMessagesThisVisitRef.current.set(message.messageId, location.pathname);
@@ -268,11 +254,19 @@ function ConversationComponent(props: ConversationComponentProps) {
                         cacheMessageReadStatus(message.messageId, true, postersAddress);
                     }
 
+                    const messageMediaFile = getMediaFile(message);
+                    const messageMedia = messageMediaFile && <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={messageMediaFile} onExpandImage={(e) => handleExpandImageModal(e, [{ file: messageMediaFile, cid: message.cid ?? '' }], 0)} />;
+
                     return (
                         <li key={message.messageId} className={`flex items-end gap-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
                             {!isOwnMessage && <ObjectUrlImageComponent className="mb-8 size-8 flex-none rounded-full bg-surface object-cover" file={posterPic} />}
                             <div className={`flex min-w-0 max-w-[80%] flex-col gap-1 ${isOwnMessage ? 'items-end' : 'items-start'}`}>
-                                <span className={`cursor-pointer text-[13px] font-bold hover:underline ${isOwnMessage ? 'text-ink-muted' : ''}`} title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`} onClick={(e) => handleClickAddress(e, `/profile/${message.sender}`)}>{posterDisplayAddress}</span>
+                                {/* Being named in a public message isn't taking part: each one shows its sender. */}
+                                {(conversationPartners.length > 1 || kind === 'public') && <div className="flex max-w-full items-center gap-1 text-[13px]">
+                                    <span className={`cursor-pointer whitespace-nowrap font-bold hover:underline ${isOwnMessage ? 'text-ink-muted' : ''}`} onClick={(e) => handleClickAddress(e, `/profile/${message.sender}`)}>{posterDisplayAddress}</span>
+                                    <BannedLabelComponent address={message.sender} />
+                                    <span className="min-w-0 truncate text-ink-muted" title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}>{`(${posterAge}, ${getIdentityStatus(posterState)}, ${posterStake})`}</span>
+                                </div>}
                                 {replyToMessage && <div className="flex max-w-full items-center gap-1.5 rounded-2xl border border-line px-3 py-1.5 text-[13px] text-ink-muted">
                                     {!awaitingReplyToMessage && <ObjectUrlImageComponent className="size-4 flex-none rounded-full bg-surface object-cover" file={replyToMessagePosterPic} />}
                                     {awaitingReplyToMessage ?
@@ -281,9 +275,9 @@ function ConversationComponent(props: ConversationComponentProps) {
                                         <p className="min-w-0 truncate">{getMessageLines(replyToMessage.message).messageLines[0]}</p>
                                     }
                                 </div>}
-                                <p className={`max-w-full rounded-3xl px-4 py-2.5 text-[15px]/5 [word-break:break-word] empty:hidden ${isOwnMessage ? 'rounded-br-md bg-bubble-own text-white' : 'rounded-bl-md bg-field text-ink'}`}>{messageLines.map((line, i, arr) => <>{line}{arr.length - 1 !== i && <br />}</>)}</p>
-                                {delivery && isDirectDeliveryBuyer(delivery, postersAddress) && isDirectDeliveryAuthor(delivery, message.sender) && <div className="mt-1 flex gap-3">
-                                    {isEmbeddedDesktopFrame() && readDesktopBootstrap().embeddedMode === 'desktop-onchain' && <button type="button" className="text-accent hover:underline cursor-pointer" disabled={directCheckStatus[message.messageId] === 'Checking locally…' || directCheckStatus[message.messageId] === 'Waiting for local action…'} onClick={(e) => {
+                                <p className={`max-w-full rounded-3xl px-4 py-2.5 text-[15px]/5 [word-break:break-word] empty:hidden ${isOwnMessage ? 'rounded-br-md bg-bubble-own text-btn-ink' : 'rounded-bl-md bg-bubble text-ink'}`}>{messageLines.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}</p>
+                                {delivery && isDirectDeliveryBuyer(delivery, postersAddress) && isDirectDeliveryAuthor(delivery, message.sender) && <div className="mt-1 flex flex-wrap gap-3 text-[13px]">
+                                    {isEmbeddedDesktopFrame() && readDesktopBootstrap().embeddedMode === 'desktop-onchain' && <button type="button" className="cursor-pointer text-accent hover:underline" disabled={directCheckStatus[message.messageId] === 'Checking locally…' || directCheckStatus[message.messageId] === 'Waiting for local action…'} onClick={(e) => {
                                         e.stopPropagation();
                                         setDirectCheckStatus((current) => ({...current, [message.messageId]: 'Checking locally…'}));
                                         void createDesktopDirectCheckClient()(delivery.text).then((response) => {
@@ -294,7 +288,7 @@ function ConversationComponent(props: ConversationComponentProps) {
                                             setDirectCheckStatus((current) => ({...current, [message.messageId]: status}));
                                         });
                                     }}>Check flip keys</button>}
-                                    {isEmbeddedDesktopFrame() && readDesktopBootstrap().embeddedMode === 'desktop-onchain' && <button type="button" className="text-accent hover:underline cursor-pointer" disabled={directCheckStatus[message.messageId] === 'Checking locally…' || directCheckStatus[message.messageId] === 'Waiting for local action…'} onClick={(e) => {
+                                    {isEmbeddedDesktopFrame() && readDesktopBootstrap().embeddedMode === 'desktop-onchain' && <button type="button" className="cursor-pointer text-accent hover:underline" disabled={directCheckStatus[message.messageId] === 'Checking locally…' || directCheckStatus[message.messageId] === 'Waiting for local action…'} onClick={(e) => {
                                         e.stopPropagation();
                                         setDirectCheckStatus((current) => ({...current, [message.messageId]: 'Waiting for local action…'}));
                                         void createDesktopDirectReceiveClient()(delivery.text).then((response) => {
@@ -309,26 +303,28 @@ function ConversationComponent(props: ConversationComponentProps) {
                                             setDirectCheckStatus((current) => ({...current, [message.messageId]: status}));
                                         });
                                     }}>{delivery.contract === DIRECT_V4_CONTRACT ? 'Save keys or confirm payment' : 'Save verified keys'}</button>}
-                                    <button type="button" className="text-accent hover:underline cursor-pointer" onClick={(e) => {
+                                    <button type="button" className="cursor-pointer text-accent hover:underline" onClick={(e) => {
                                         e.stopPropagation();
                                         void navigator.clipboard.writeText(delivery.text).catch(() => alert('Unable to copy flip delivery.'));
                                     }}>Copy flip delivery</button>
                                     <a className="text-accent hover:underline" href={`data:application/json;charset=utf-8,${encodeURIComponent(delivery.text)}`} download="flip-delivery.json" onClick={(e) => e.stopPropagation()}>Save flip delivery</a>
                                     {directCheckStatus[message.messageId] && <span className="text-ink-muted">{directCheckStatus[message.messageId]}</span>}
                                 </div>}
-                                {messageImage && (hasRetryableMediaError(message) ? <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
-                                    {messageImage}
+                                {messageMedia && (hasRetryableMediaError(message) ? <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
+                                    {messageMedia}
                                     <MediaRetryButtonComponent onRetry={() => retryMessageMediaHandler(message.messageId)} />
-                                </div> : messageImage)}
+                                </div> : messageMedia)}
                                 <div className={`flex items-center gap-1 text-[13px] text-ink-muted ${isOwnMessage ? 'flex-row-reverse' : ''}`}>
                                     <a className="whitespace-nowrap hover:underline" href={`https://scan.idena.io/transaction/${message.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`}>{getDisplayTimeAgo(message.timestamp)}</a>
-                                    <button type="button" aria-label="Reply" title="Reply" className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-comment/20 hover:text-comment" onClick={() => setDiscussReplyToPostIdHandler(conversationKey, message.messageId)}>
+                                    {isParticipant && <button type="button" aria-label="Reply" title="Reply" className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-comment/20 hover:text-comment" onClick={() => setDiscussReplyToPostIdHandler(conversationKey, message.messageId)}>
                                         <ReplyIcon className="size-4" />
-                                    </button>
+                                    </button>}
+                                    {kind === 'public' && moderationConfig && !isOwnMessage && sessionVerified && getAddressBan(postersAddress)?.source !== 'contract' && <button type="button" className="cursor-pointer px-1 hover:text-ink hover:underline" onClick={(e) => handleOpenModerationSheet(e, { kind: 'reportPost', hash: message.txHash, author: message.sender, message: true })}>Report</button>}
+                                    {kind === 'public' && moderationConfig && moderatorRole && <button type="button" className="cursor-pointer px-1 hover:text-ink hover:underline" onClick={(e) => handleOpenModerationSheet(e, { kind: 'hide', hash: message.txHash, author: message.sender, message: true })}>Hide</button>}
                                     <div className={`flex items-center ${replyLikes.length ? 'text-like' : ''}`}>
-                                        <button type="button" aria-label="Like" title="Like" className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-like/20 hover:text-like ${submittingLike === message.messageId ? 'bg-like/10 text-like' : ''}`} onClick={() => localSubmitLikeHandler(conversationKey, participantsExcludingSelf, message.messageId)}>
+                                        {isParticipant && !preV7.isId(message.messageId) && <button type="button" aria-label="Like" title="Like" className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-like/20 hover:text-like ${submittingLike === message.messageId ? 'bg-like/10 text-like' : ''}`} onClick={() => localSubmitLikeHandler(conversationKey, participantsExcludingSelf, message.messageId)}>
                                             <HeartIcon className="size-4" />
-                                        </button>
+                                        </button>}
                                         {!!replyLikes.length && <button type="button" className="cursor-pointer pr-1 hover:underline" onClick={(e) => handleOpenLikesModal(e, replyLikes)}>{replyLikes.length}</button>}
                                     </div>
                                 </div>
@@ -337,38 +333,41 @@ function ConversationComponent(props: ConversationComponentProps) {
                     );
                 })}
             </ul>
-            <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
+            {/* Only those it names can write in a conversation: anyone else reads a public one. */}
+            {(isParticipant || !sessionVerified) && <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
+                {isPublicRequest && <p className="text-[13px] text-ink-muted">You're named in this public conversation. Anyone can read it, and what you send here.</p>}
                 {discussReplyToPost && <div className="flex items-center gap-2 text-[13px] text-ink-muted">
                     <p className="min-w-0 flex-1 truncate">Replying to {getDisplayAddressShort(discussReplyToPost!.sender, postersRef.current[discussReplyToPost!.sender])}: {getMessageLines(discussReplyToPost!.message).messageLines[0]}</p>
                     <button type="button" aria-label="Cancel reply" title="Cancel reply" className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={() => setDiscussReplyToPostIdHandler(conversationKey)}>
                         <CloseIcon className="size-3.5" />
                     </button>
                 </div>}
-                <textarea
-                    id={`message-input-${conversationKey}`}
-                    rows={2}
-                    className="field-sizing-content max-h-[312px] min-h-[44px] w-full resize-none rounded-2xl bg-field px-4 py-2.5 text-[15px]/5 outline-none scrollbar-thin placeholder:text-ink-muted focus:ring-1 focus:ring-accent"
-                    placeholder="Start a new message"
-                    disabled={inputPostDisabled || submitting || messageSettingsInvalid}
-                />
-                {postMediaAttachment && <div className="relative w-fit">
-                    <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
-                    <button type="button" aria-label="Remove image" title="Remove image" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, conversationKey)}>
-                        <CloseIcon className="size-[18px]" />
-                    </button>
-                </div>}
-                <ComposerToolbarComponent
-                    compact
-                    hasAttachment={!!postMediaAttachment}
-                    onAddImage={(e) => handleOpenAddMediaModal(e, conversationKey, 'message')}
-                    onRemoveImage={(e) => removeMediaHandler(e, conversationKey)}
-                    copyTxId={`message-copytx-${conversationKey}`}
-                    onCopyTx={() => localCopyMessageTxHandler(conversationKey, participantsExcludingSelf, discussReplyToPostId)}
-                    submitText={submittingMessage === conversationKey ? '...' : 'Send'}
-                    onSubmit={() => localSubmitMessageHandler(conversationKey, participantsExcludingSelf, discussReplyToPostId)}
-                    submitDisabled={inputPostDisabled || submitting || messageSettingsInvalid}
-                />
-            </div>
+                {!sessionVerified ? <LoginPromptComponent action="reply" className="py-0" /> : <>
+                    <textarea
+                        id={`message-input-${conversationKey}`}
+                        rows={2}
+                        className="field-sizing-content max-h-[312px] min-h-[44px] w-full resize-none rounded-2xl bg-field px-4 py-2.5 text-[15px]/5 outline-none scrollbar-thin placeholder:text-ink-muted focus:ring-1 focus:ring-accent"
+                        placeholder={kind === 'public' ? 'Send a public message' : 'Start a new message'}
+                        disabled={inputPostDisabled || submitting || messagingDisabled}
+                    />
+                    {postMediaAttachment && <div className="relative w-fit max-w-full">
+                        <MediaComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
+                        {getMediaKind(postMediaAttachment.file.type) !== 'audio' && <button type="button" aria-label="Remove media" title="Remove media" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, conversationKey)}>
+                            <CloseIcon className="size-[18px]" />
+                        </button>}
+                    </div>}
+                    <ComposerToolbarComponent
+                        compact
+                        attachmentCount={postMediaAttachment ? 1 : 0}
+                        maxAttachments={1}
+                        onAddImage={(e) => handleOpenAddMediaModal(e, conversationKey, 'message')}
+                        onRemoveImage={(e) => removeMediaHandler(e, conversationKey)}
+                        submitText={submittingMessage === conversationKey ? '...' : 'Send'}
+                        onSubmit={() => localSubmitMessageHandler(conversationKey, participantsExcludingSelf, discussReplyToPostId)}
+                        submitDisabled={inputPostDisabled || submitting || messagingDisabled}
+                    />
+                </>}
+            </div>}
         </div>}
     </>;
 }

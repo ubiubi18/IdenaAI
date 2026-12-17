@@ -1,111 +1,60 @@
-import { useEffect, useReducer, useRef, useState } from "react";
-import { useLocation, useOutletContext } from "react-router";
-import { type Message, type Poster } from "./logic/asyncUtils";
-import { type BrowserStateHistorySettings, type Conversation, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
-import ConversationComponent from "./components/ConversationComponent";
-import ObjectUrlImageComponent from "./components/ObjectUrlImageComponent";
+import { useReducer, useState } from "react";
+import { useLocation } from "react-router";
+import { useAppContext } from "./AppContext";
+import { getPosterPromise } from "./logic/asyncUtils";
 import { isValidAddress } from "./logic/utils";
-import { resolveMessagingRecipient } from "./logic/messageRecipients";
-import { isDirectDeliveryAuthor, parseDirectDelivery } from "./logic/directDelivery";
+import { messagesNeedKeyNotice, zeroAddress, type MouseEventLocal } from "./App.exports";
+import ConversationComponent from "./components/ConversationComponent";
+import MediaComponent from "./components/MediaComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import ComposerToolbarComponent from "./components/ComposerToolbarComponent";
+import LoginPromptComponent from './components/LoginPromptComponent';
 import { CloseIcon, UserPlusIcon } from "./components/icons";
+import { getMediaKind } from "./logic/media";
 import { useInfiniteScroll } from "./logic/useInfiniteScroll";
+import { MAX_PRIVATE_MESSAGE_PARTICIPANTS, MAX_PUBLIC_MESSAGE_PARTICIPANTS, type MessageKind } from "./logic/messageFormat";
+import { isEmbeddedDesktopFrame } from './logic/desktopBootstrap';
 
-type MessagesProps = {
-    copyMessageTxHandler: (location: string, recipients: string[], replyToMessageId?: string | undefined) => Promise<void>,
-    submitMessageHandler: (location: string, recipients: string[], replyToMessageId?: string) => Promise<void>
-    submitMessageLikeHandler: (emoji: string, location: string, recipients: string[], replyToMessageId: string) => Promise<void>,
-    nodeAvailable: boolean,
-    makePostsWith: string,
-    credentialsInvalid: string,
-    viewOnlyNode: boolean,
-    zeroAddress: string,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    rpcClientRef: React.RefObject<((method: string, params: any[], skipStateUpdate?: boolean) => Promise<any>)>,
-    latestConversationActivity: string[],
-    postersAddress: string,
-    conversationsRef: React.RefObject<Record<string, Conversation>>,
-    messagesRef: React.RefObject<Record<string, Message>>,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    submittingMessage: string,
-    submittingLike: string,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryMessageMediaHandler: (id: string) => Promise<boolean>,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
-    handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
-    handleOpenRpcSendMessageModal: (location: string, recipients: string[], replyToMessageId?: string | undefined) => void,
-    messageSettingsInvalid: boolean,
-    hostMessageCryptoEnabled?: boolean,
-    handleSetInputCredentialsApplied: (newValue: boolean) => Promise<void>,
-    findPostsWithRef: React.RefObject<string>,
-    indexerApiUrlRef: React.RefObject<string>,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    messagePrefix: string,
-    messageReadStatusRef: React.RefObject<Map<string, boolean>>,
-    unreadMessagesThisVisitRef: React.RefObject<Map<string, string>>,
-};
+const messageKinds: { kind: MessageKind, label: string, description: string }[] = [
+    { kind: 'private', label: 'Private', description: 'Only you and your recipients can read it. Who it\'s between stays hidden. Choose it when who you talk to is nobody else\'s business. Costs the most: roughly 2½ times a public message.' },
+    { kind: 'clear', label: 'Private, recipients shown', description: 'Only you and your recipients can read it. Anyone can see who it\'s between. Choose it when you want it on record that you contacted them, while keeping what you said private. Costs roughly twice a public message.' },
+    { kind: 'public', label: 'Public', description: 'Anyone can read it, and see who it names. Each message shows as its sender\'s only. Choose it for a conversation you\'re happy for anyone to follow, such as an open question or announcement. Costs the least.' },
+];
 
 function Messages() {
 
     const {
-        copyMessageTxHandler,
         submitMessageHandler,
-        submitMessageLikeHandler,
-        makePostsWith,
-        zeroAddress,
+        loginMethod,
+        sessionVerified,
+        canUseMessages,
         postersRef,
         rpcClientRef,
         latestConversationActivity,
-        postersAddress,
-        conversationsRef,
-        messagesRef,
-        browserStateHistoryRef,
-        setBrowserStateHistorySettings,
         submittingMessage,
-        submittingLike,
         inputPostDisabled,
         submitting,
         postMediaAttachmentsRef,
         handleOpenAddMediaModal,
-        handleExpandImageModal,
-        retryMessageMediaHandler,
-        handleOpenLikesModal,
         handleSubmitPubkeyModal,
+        lookUpPubkey,
         handleOpenRpcSendMessageModal,
-        messageSettingsInvalid,
-        hostMessageCryptoEnabled,
-        handleSetInputCredentialsApplied,
+        messagingDisabled,
         findPostsWithRef,
         indexerApiUrlRef,
-        replyPostsTreeRef,
-        deOrphanedReplyPostsTreeRef,
-        SET_NEW_POSTS_ADDED_DELAY,
-        messagePrefix,
         messageReadStatusRef,
         unreadMessagesThisVisitRef,
-    } = useOutletContext() as MessagesProps;
+        markAllMessagesRead,
+    } = useAppContext();
 
     const [addNewRecipient, setAddNewRecipient] = useState<string>('');
     const [loadingNewRecipient, setLoadingNewRecipient] = useState<boolean>(false);
     const [addressInvalid, setAddressInvalid] = useState<string>('');
-    const [importingDelivery, setImportingDelivery] = useState(false);
 
     const [recipients, setRecipients] = useState<string[]>([]);
-    const recipientsRef = useRef(recipients);
-    const postersAddressRef = useRef(postersAddress);
-    const recipientInputRef = useRef<HTMLInputElement>(null);
-    const mainTextareaRef = useRef<HTMLTextAreaElement>(null);
-    const deliveryFileInputRef = useRef<HTMLInputElement>(null);
-    recipientsRef.current = recipients;
-    postersAddressRef.current = postersAddress;
+    const [kind, setKind] = useState<MessageKind>('private');
+
+    const maxRecipients = (kind === 'public' ? MAX_PUBLIC_MESSAGE_PARTICIPANTS : MAX_PRIVATE_MESSAGE_PARTICIPANTS) - 1; // besides you
 
     const [, forceUpdate] = useReducer(x => x + 1, 0);
 
@@ -113,114 +62,63 @@ function Messages() {
 
     const { visibleItems: visibleConversationKeys, hasMore, sentinelRef } = useInfiniteScroll(latestConversationActivity, locationKey);
 
-    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main'];
-
-    useEffect(() => {
-        handleSetInputCredentialsApplied(true);
-    }, []);
+    const mainPostMediaAttachment = postMediaAttachmentsRef.current['message-main']?.[0];
 
     const addRecipient = async () => {
-        if (importingDelivery) return;
+
         try {
             setLoadingNewRecipient(true);
 
             const candidate = addNewRecipient.trim().toLowerCase();
 
             if (!isValidAddress(candidate)) {
-                setAddressInvalid('invalid format');
-                throw new Error('invalid address format');
+                throw 'enter an address: 0x and 40 hex characters';
             }
 
             if (candidate === zeroAddress) {
-                setAddressInvalid('zero address');
-                throw new Error('cannot add zero address');
+                throw 'cannot add zero address';
             }
 
             if (recipients.includes(candidate)) {
-                throw new Error('already a recipient');
+                throw 'already a recipient';
             }
 
-            if (recipients.length >= 15) {
-                throw new Error('a message can have at most 15 recipients');
+            if (recipients.length >= maxRecipients) {
+                throw `a ${kind === 'public' ? 'public' : 'private'} message has up to ${maxRecipients} recipients`;
             }
 
-            const result = await resolveMessagingRecipient({
-                address: candidate,
-                posters: postersRef.current,
-                preferredSource: findPostsWithRef.current,
-                rpcClient: rpcClientRef.current,
-                indexerApiUrl: indexerApiUrlRef.current,
-            });
+            let recipient = await getPosterPromise(
+                candidate,
+                postersRef,
+                findPostsWithRef.current === 'indexer-api',
+                rpcClientRef.current!,
+                indexerApiUrlRef,
+            );
 
-            if (result.error) {
-                setAddressInvalid(result.error);
-                throw new Error(result.error === 'pubkey missing'
-                    ? 'recipient public key is not published yet'
-                    : 'recipient not found');
+            if (!recipient) {
+                setAddressInvalid('not found');
+                throw 'not found';
+            }
+
+            if (!recipient.pubkey) {
+                recipient = { ...recipient, pubkey: await lookUpPubkey(recipient.address) };
+                postersRef.current = { ...postersRef.current, [candidate]: recipient };
+
+                if (!recipient.pubkey && kind !== 'public') {
+                    setAddressInvalid('pubkey missing');
+                    throw 'pubkey missing';
+                }
             }
 
             setAddressInvalid('');
             setAddNewRecipient('');
+
             setRecipients(current => [ ...current, candidate ]);
+
         } catch (error) {
-            alert(error instanceof Error ? error.message : String(error));
+            alert(error);
         } finally {
             setLoadingNewRecipient(false);
-        }
-    };
-
-    const hasExistingDraft = () => Boolean(
-        recipientsRef.current.length ||
-        recipientInputRef.current?.value.trim() ||
-        mainTextareaRef.current?.value ||
-        postMediaAttachmentsRef.current['message-main']
-    );
-
-    const importFlipDelivery = async (file: File) => {
-        if (inputPostDisabled || messageSettingsInvalid || loadingNewRecipient || importingDelivery) return;
-        if (hasExistingDraft()) {
-            alert('Clear the current draft and recipients before importing a flip delivery.');
-            return;
-        }
-
-        setImportingDelivery(true);
-        try {
-            if (file.size > 2048) throw new Error('Flip delivery file exceeds 2048 bytes.');
-            const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-            const delivery = parseDirectDelivery(text);
-            if (!delivery) throw new Error('Invalid flip delivery file.');
-            if (!isDirectDeliveryAuthor(delivery, postersAddressRef.current)) {
-                throw new Error('This flip delivery belongs to a different author identity.');
-            }
-
-            const buyer = `0x${delivery.buyer}`;
-            const result = await resolveMessagingRecipient({
-                address: buyer,
-                posters: postersRef.current,
-                preferredSource: findPostsWithRef.current,
-                rpcClient: rpcClientRef.current,
-                indexerApiUrl: indexerApiUrlRef.current,
-            });
-            if (result.error) {
-                throw new Error(result.error === 'pubkey missing'
-                    ? 'Buyer public key is not published yet.'
-                    : 'Buyer recipient was not found.');
-            }
-            if (!isDirectDeliveryAuthor(delivery, postersAddressRef.current)) {
-                throw new Error('The active author identity changed during import.');
-            }
-            if (hasExistingDraft() || !mainTextareaRef.current) {
-                throw new Error('The message draft changed during import. Clear it before trying again.');
-            }
-
-            mainTextareaRef.current.value = delivery.text;
-            recipientsRef.current = [buyer];
-            setRecipients([buyer]);
-            mainTextareaRef.current.focus();
-        } catch (error) {
-            alert(error instanceof Error ? error.message : String(error));
-        } finally {
-            setImportingDelivery(false);
         }
     };
 
@@ -231,132 +129,114 @@ function Messages() {
         forceUpdate();
     };
 
-    const localCopyMessageTxHandler = async (location: string, replyToMessageId?: string) => {
-        if (!recipients.length) {
-            alert('No recipients');
-            return;
-        }
-        copyMessageTxHandler(location, recipients, replyToMessageId);
-    };
-
     const localSubmitMessageHandler = async (location: string, replyToMessageId?: string) => {
         if (!recipients.length) {
             alert('No recipients');
             return;
         }
 
-        if (recipients.some(recipient => !postersRef.current[recipient]?.pubkey)) {
-            alert('Recipient public key missing');
+        if (recipients.length > maxRecipients) {
+            alert(`A ${kind === 'public' ? 'public' : 'private'} message has up to ${maxRecipients} recipients.`);
             return;
         }
 
-        makePostsWith === 'rpc' ? handleOpenRpcSendMessageModal(location, recipients, replyToMessageId) : submitMessageHandler(location, recipients, replyToMessageId);
+        // Keep the address chips with the draft if a desktop fee check or send fails.
+        if (!isEmbeddedDesktopFrame()) setRecipients([]);
+
+        loginMethod === 'rpc' ? handleOpenRpcSendMessageModal(location, recipients, kind, replyToMessageId) : submitMessageHandler(location, recipients, kind, replyToMessageId);
     };
 
     const removeRecipient = (recipient: string) => {
         setRecipients(recipients.filter((item) => item !== recipient));
     };
 
-    return (<>
-        <PageHeaderComponent title="Messages" />
-        <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
-            {!messageSettingsInvalid && hostMessageCryptoEnabled && <p className="text-[13px] text-tip">Desktop encryption ready. Your identity key stays outside this embedded page.</p>}
-            {messageSettingsInvalid && <p className="text-[13px] text-danger">Messaging is disabled because there is a problem with your settings. Please adjust your settings and return to this page.</p>}
-            <div className="flex flex-col gap-1.5">
-                <p className="text-[13px] text-ink-muted">To</p>
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <input ref={recipientInputRef} className="form-field min-w-0 flex-1 text-[12px] md:text-[15px]" placeholder="Recipient address (0x...)" value={addNewRecipient} onChange={e => { setAddressInvalid(''); setAddNewRecipient(e.target.value); }} />
-                    <button type="button" className="btn-outline h-8 flex-none self-start px-4 text-[14px] sm:self-auto" disabled={loadingNewRecipient || importingDelivery} onClick={() => addRecipient()}>
-                        <UserPlusIcon className="size-4" />
-                        {loadingNewRecipient ? 'Loading...' : 'Add Recipient'}
-                    </button>
-                </div>
-                {addressInvalid && <div className="flex flex-wrap gap-x-2 text-[13px] text-danger">
-                    <span>{addressInvalid === 'pubkey missing' ? 'Recipient public key is not published yet.' : `Invalid address: ${addressInvalid}.`}</span>
-                    {addressInvalid === 'pubkey missing' && addNewRecipient.trim() && addNewRecipient.trim().toLowerCase() !== zeroAddress && <><span className="cursor-pointer text-accent hover:underline" onClick={(e) => handleSubmitPubkeyModal(e, addNewRecipient.trim().toLowerCase())}>Manually Provide Pubkey</span><span>then try again</span></>}
-                </div>}
-            </div>
-            {!!recipients.length && <div className="flex flex-col gap-1.5">
-                <p className="text-[13px] text-ink-muted">Recipients</p>
-                <div className="flex flex-wrap gap-2">
-                    {recipients.map(recipient => <div key={recipient} className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-line-strong pr-1 pl-3 text-[13px] sm:text-[14px]">
-                        <span className="min-w-0 break-all">{recipient}</span>
-                        <button type="button" aria-label="Remove recipient" title="Remove recipient" className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={() => removeRecipient(recipient)}>
-                            <CloseIcon className="size-3.5" />
-                        </button>
-                    </div>)}
-                </div>
-            </div>}
-            <input ref={deliveryFileInputRef} type="file" className="hidden" onChange={e => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = '';
-                if (file) void importFlipDelivery(file);
-            }} />
-            <button type="button" className="mb-2 text-accent text-[12px] hover:underline cursor-pointer disabled:opacity-50" disabled={inputPostDisabled || messageSettingsInvalid || loadingNewRecipient || importingDelivery} onClick={() => deliveryFileInputRef.current?.click()}>
-                {importingDelivery ? 'Importing...' : 'Import flip delivery'}
-            </button>
-            <textarea
-                id='message-input-main'
-                ref={mainTextareaRef}
-                rows={4}
-                className="field-sizing-content max-h-[520px] min-h-[104px] w-full resize-none rounded-2xl bg-field px-4 py-3 text-[15px]/5 outline-none scrollbar-thin placeholder:text-ink-muted focus:ring-1 focus:ring-accent"
-                placeholder="Start a new message"
-                disabled={inputPostDisabled || submitting || messageSettingsInvalid}
-            />
-            {mainPostMediaAttachment && <div className="relative w-fit">
-                <ObjectUrlImageComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
-                <button type="button" aria-label="Remove image" title="Remove image" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
-                    <CloseIcon className="size-[18px]" />
-                </button>
-            </div>}
-            <ComposerToolbarComponent
-                hasAttachment={!!mainPostMediaAttachment}
-                onAddImage={(e) => handleOpenAddMediaModal(e, 'main', 'message')}
-                onRemoveImage={(e) => removeMediaHandler(e, 'main')}
-                copyTxId="message-copytx-main"
-                onCopyTx={() => !inputPostDisabled && !submitting && !messageSettingsInvalid && localCopyMessageTxHandler('main')}
-                submitText={submittingMessage === 'main' ? 'Sending...' : 'Send'}
-                onSubmit={() => localSubmitMessageHandler('main')}
-                submitDisabled={inputPostDisabled || submitting || messageSettingsInvalid || importingDelivery}
-            />
-        </div>
+    const conversationList = (<>
         <div>
             {visibleConversationKeys.map(conversationKey => {
                 return <ConversationComponent
                     key={conversationKey}
                     conversationKey={conversationKey}
-                    postersAddress={postersAddress}
-                    replyPostsTreeRef={replyPostsTreeRef}
-                    deOrphanedReplyPostsTreeRef={deOrphanedReplyPostsTreeRef}
-                    postersRef={postersRef}
-                    conversationsRef={conversationsRef}
-                    messagesRef={messagesRef}
-                    postMediaAttachmentsRef={postMediaAttachmentsRef}
-                    browserStateHistoryRef={browserStateHistoryRef}
-                    setBrowserStateHistorySettings={setBrowserStateHistorySettings}
-                    inputPostDisabled={inputPostDisabled}
-                    submitting={submitting}
-                    messageSettingsInvalid={messageSettingsInvalid}
-                    copyMessageTxHandler={copyMessageTxHandler}
-                    submitMessageHandler={submitMessageHandler}
-                    submitMessageLikeHandler={submitMessageLikeHandler}
-                    makePostsWith={makePostsWith}
-                    handleOpenRpcSendMessageModal={handleOpenRpcSendMessageModal}
-                    SET_NEW_POSTS_ADDED_DELAY={SET_NEW_POSTS_ADDED_DELAY}
-                    handleOpenLikesModal={handleOpenLikesModal}
-                    handleSubmitPubkeyModal={handleSubmitPubkeyModal}
-                    handleOpenAddMediaModal={handleOpenAddMediaModal}
-                    handleExpandImageModal={handleExpandImageModal}
-                    retryMessageMediaHandler={retryMessageMediaHandler}
-                    submittingMessage={submittingMessage}
-                    submittingLike={submittingLike}
-                    messagePrefix={messagePrefix}
-                    messageReadStatusRef={messageReadStatusRef}
-                    unreadMessagesThisVisitRef={unreadMessagesThisVisitRef}
                 />;
             })}
         </div>
         {hasMore && <div ref={sentinelRef} className="h-px" aria-hidden="true" />}
+    </>);
+
+    // Logged in with your address: no key for private messages. Public conversations naming you still show.
+    if (sessionVerified && !canUseMessages) {
+        return (<>
+            <PageHeaderComponent title="Messages" />
+            <p className="border-b border-line px-4 py-3 text-[15px]/5 text-ink-muted">{messagesNeedKeyNotice}</p>
+            {conversationList}
+        </>);
+    }
+
+    // checked before the conversations below mark their shown messages read and highlight them for this visit
+    const hasUnread = unreadMessagesThisVisitRef.current.size > 0 || [...messageReadStatusRef.current.values()].some((read) => read === false);
+
+    return (<>
+        <PageHeaderComponent
+            title="Messages"
+            action={<button type="button" className="btn-outline h-8 px-4 text-sm" disabled={!hasUnread} onClick={markAllMessagesRead}>Mark All Read</button>}
+        />
+        <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
+            {!sessionVerified ? <LoginPromptComponent action="send messages" /> : <>
+                {messagingDisabled && <p className="text-[13px] text-danger">Messaging is unavailable while the node isn't answering. Please try again later.</p>}
+                <div className="flex flex-col gap-1.5">
+                    <p className="text-[13px] text-ink-muted">To</p>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <input className="form-field min-w-0 flex-1 text-[12px] md:text-[15px]" placeholder="Recipient address (0x...)" value={addNewRecipient} onChange={e => { setAddressInvalid(''); setAddNewRecipient(e.target.value); }} />
+                        <button type="button" className="btn-outline h-8 flex-none self-start px-4 text-[14px] sm:self-auto" disabled={loadingNewRecipient} onClick={() => addRecipient()}>
+                            <UserPlusIcon className="size-4" />
+                            {loadingNewRecipient ? 'Loading...' : 'Add Recipient'}
+                        </button>
+                    </div>
+                    {addressInvalid && <div className="flex flex-wrap gap-x-2 text-[13px] text-danger">
+                        <span>Invalid address: {addressInvalid}.</span>
+                        {addressInvalid === 'pubkey missing' && addNewRecipient !== zeroAddress && <><span className="cursor-pointer text-link hover:underline" onClick={(e) => handleSubmitPubkeyModal(e, addNewRecipient.toLowerCase())}>Manually Provide Pubkey</span><span>then try again</span></>}
+                    </div>}
+                </div>
+                <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Conversation">
+                    <div className="flex flex-wrap gap-2">
+                        {messageKinds.map((item) => <button key={item.kind} type="button" role="radio" aria-checked={kind === item.kind} className={`h-8 cursor-pointer rounded-full border px-3 text-[13px] ${kind === item.kind ? 'border-accent bg-accent/25 text-ink ring-1 ring-accent' : 'border-line-strong text-ink-muted hover:bg-ink/5'}`} onClick={() => setKind(item.kind)}>{item.label}</button>)}
+                    </div>
+                    <p className="text-[13px] text-ink-muted">{messageKinds.find((item) => item.kind === kind)!.description}</p>
+                </div>
+                {!!recipients.length && <div className="flex flex-col gap-1.5">
+                    <p className="text-[13px] text-ink-muted">{`Recipients (${recipients.length} of up to ${maxRecipients})`}</p>
+                    <div className="flex flex-wrap gap-2">
+                        {recipients.map(recipient => <div key={recipient} className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-line-strong pr-1 pl-3 text-[13px] sm:text-[14px]">
+                            <span className="min-w-0 break-all">{recipient}</span>
+                            <button type="button" aria-label="Remove recipient" title="Remove recipient" className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={() => removeRecipient(recipient)}>
+                                <CloseIcon className="size-3.5" />
+                            </button>
+                        </div>)}
+                    </div>
+                </div>}
+                <textarea
+                    id='message-input-main'
+                    rows={4}
+                    className="field-sizing-content max-h-[520px] min-h-[104px] w-full resize-none rounded-2xl bg-field px-4 py-3 text-[15px]/5 outline-none scrollbar-thin placeholder:text-ink-muted focus:ring-1 focus:ring-accent"
+                    placeholder={kind === 'public' ? 'Start a new public message' : 'Start a new message'}
+                    disabled={inputPostDisabled || submitting || messagingDisabled}
+                />
+                {mainPostMediaAttachment && <div className="relative w-fit max-w-full">
+                    <MediaComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line" file={mainPostMediaAttachment.file} />
+                    {getMediaKind(mainPostMediaAttachment.file.type) !== 'audio' && <button type="button" aria-label="Remove media" title="Remove media" className="absolute top-1 left-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white backdrop-blur-sm hover:bg-black/60" onClick={(e) => removeMediaHandler(e, 'main')}>
+                        <CloseIcon className="size-[18px]" />
+                    </button>}
+                </div>}
+                <ComposerToolbarComponent
+                    attachmentCount={mainPostMediaAttachment ? 1 : 0}
+                    maxAttachments={1}
+                    onAddImage={(e) => handleOpenAddMediaModal(e, 'main', 'message')}
+                    onRemoveImage={(e) => removeMediaHandler(e, 'main')}
+                    submitText={submittingMessage === 'main' ? 'Sending...' : 'Send'}
+                    onSubmit={() => localSubmitMessageHandler('main')}
+                />
+            </>}
+        </div>
+        {conversationList}
     </>);
 }
 

@@ -1,125 +1,50 @@
-import { useNavigate, useOutletContext, useParams } from "react-router";
+import { useNavigate, useParams } from "react-router";
+import { useAppContext } from "./AppContext";
 import ConversationComponent from "./components/ConversationComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import LdsSpinnerComponent from "./components/LdsSpinnerComponent";
-import type { Message, Poster } from "./logic/asyncUtils";
-import type { BrowserStateHistorySettings, Conversation, MouseEventLocal, PostMediaAttachment } from "./App.exports";
-
-type ConversationOutletProps = {
-    postersAddress: string,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    conversationsRef: React.RefObject<Record<string, Conversation>>,
-    messagesRef: React.RefObject<Record<string, Message>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    messageSettingsInvalid: boolean,
-    copyMessageTxHandler: (location: string, recipients: string[], replyToMessageId?: string | undefined) => Promise<void>,
-    submitMessageHandler: (location: string, recipients: string[], replyToMessageId?: string) => Promise<void>,
-    submitMessageLikeHandler: (emoji: string, location: string, recipients: string[], replyToMessageId: string) => Promise<void>,
-    makePostsWith: string,
-    handleOpenRpcSendMessageModal: (location: string, recipients: string[], replyToMessageId?: string | undefined) => void,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Message[]) => void,
-    handleSubmitPubkeyModal: (e: MouseEventLocal, address: string) => void,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryMessageMediaHandler: (id: string) => Promise<boolean>,
-    submittingMessage: string,
-    submittingLike: string,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    messagePrefix: string,
-    messageReadStatusRef: React.RefObject<Map<string, boolean>>,
-    unreadMessagesThisVisitRef: React.RefObject<Map<string, string>>,
-    noMorePastBlocks: boolean,
-};
+import LoginPromptComponent from "./components/LoginPromptComponent";
+import { messagesNeedKeyNotice } from "./App.exports";
 
 function ConversationOutlet() {
     const { conversationKey } = useParams();
     const navigate = useNavigate();
 
     const {
-        postersAddress,
-        postersRef,
         conversationsRef,
-        messagesRef,
-        postMediaAttachmentsRef,
-        browserStateHistoryRef,
-        setBrowserStateHistorySettings,
-        inputPostDisabled,
-        submitting,
-        messageSettingsInvalid,
-        copyMessageTxHandler,
-        submitMessageHandler,
-        submitMessageLikeHandler,
-        makePostsWith,
-        handleOpenRpcSendMessageModal,
-        SET_NEW_POSTS_ADDED_DELAY,
-        handleOpenLikesModal,
-        handleSubmitPubkeyModal,
-        handleOpenAddMediaModal,
-        handleExpandImageModal,
-        retryMessageMediaHandler,
-        submittingMessage,
-        submittingLike,
-        replyPostsTreeRef,
-        deOrphanedReplyPostsTreeRef,
-        messagePrefix,
-        messageReadStatusRef,
-        unreadMessagesThisVisitRef,
+        sessionVerified,
+        canUseMessages,
+        messagingDisabled,
         noMorePastBlocks,
-    } = useOutletContext() as ConversationOutletProps;
+    } = useAppContext();
 
     const handleGoBack = () => {
-        navigate('/messages');
+        navigate(-1);
     };
 
-    const conversation = conversationsRef.current[conversationKey!];
+    // Anyone can read a public conversation by its link; a private one needs your key (canUseMessages).
+    const candidate = conversationsRef.current[conversationKey!];
+    const conversation = candidate && (candidate.kind === 'public' || canUseMessages) ? candidate : undefined;
 
-    const conversationUnavailable = messageSettingsInvalid
-        ? <p className="px-8 py-6 text-center text-[15px] text-danger">Messaging is disabled because there is a problem with your settings. Please adjust your settings and return to this page.</p>
-        : noMorePastBlocks
-            ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">No messages found for this conversation yet.</p>
-            : <>
-                <LdsSpinnerComponent />
-                <p className="px-8 pb-6 text-center text-[15px] text-ink-muted">This conversation hasn't loaded yet. It will appear here once its messages have been scanned. Use “Scan more past blocks” below to search further back.</p>
-            </>;
+    const notLoaded = noMorePastBlocks
+        ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">No messages found for this conversation yet.</p>
+        : <>
+            <LdsSpinnerComponent />
+            <p className="px-8 pb-6 text-center text-[15px] text-ink-muted">This conversation hasn't loaded yet. It will appear here once its messages have been scanned. Use “Scan more past blocks” below to search further back.</p>
+        </>;
+
+    const conversationUnavailable = !sessionVerified
+        ? <>{notLoaded}<LoginPromptComponent action="read your private messages" className="px-4" /></>
+        : !canUseMessages
+            ? <>{notLoaded}<p className="px-8 py-6 text-center text-[15px] text-ink-muted">{messagesNeedKeyNotice}</p></>
+            : messagingDisabled
+                ? <p className="px-8 py-6 text-center text-[15px] text-danger">Messaging is unavailable while the node isn't answering. Please try again later.</p>
+                : notLoaded;
 
     return (<>
         <PageHeaderComponent title="Conversation" onBack={handleGoBack} />
         {conversation ? <ConversationComponent
             conversationKey={conversationKey!}
-            postersAddress={postersAddress}
-            replyPostsTreeRef={replyPostsTreeRef}
-            deOrphanedReplyPostsTreeRef={deOrphanedReplyPostsTreeRef}
-            postersRef={postersRef}
-            conversationsRef={conversationsRef}
-            messagesRef={messagesRef}
-            postMediaAttachmentsRef={postMediaAttachmentsRef}
-            browserStateHistoryRef={browserStateHistoryRef}
-            setBrowserStateHistorySettings={setBrowserStateHistorySettings}
-            inputPostDisabled={inputPostDisabled}
-            submitting={submitting}
-            messageSettingsInvalid={messageSettingsInvalid}
-            copyMessageTxHandler={copyMessageTxHandler}
-            submitMessageHandler={submitMessageHandler}
-            submitMessageLikeHandler={submitMessageLikeHandler}
-            makePostsWith={makePostsWith}
-            handleOpenRpcSendMessageModal={handleOpenRpcSendMessageModal}
-            SET_NEW_POSTS_ADDED_DELAY={SET_NEW_POSTS_ADDED_DELAY}
-            handleOpenLikesModal={handleOpenLikesModal}
-            handleSubmitPubkeyModal={handleSubmitPubkeyModal}
-            handleOpenAddMediaModal={handleOpenAddMediaModal}
-            handleExpandImageModal={handleExpandImageModal}
-            retryMessageMediaHandler={retryMessageMediaHandler}
-            submittingMessage={submittingMessage}
-            submittingLike={submittingLike}
-            messagePrefix={messagePrefix}
-            messageReadStatusRef={messageReadStatusRef}
-            unreadMessagesThisVisitRef={unreadMessagesThisVisitRef}
             isConversationOutlet={true}
         /> : conversationUnavailable}
     </>);

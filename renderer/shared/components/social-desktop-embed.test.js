@@ -13,17 +13,40 @@ const {
 } = require('./social-desktop-rpc-policy')
 const {IDENA_SOCIAL_ENTRY_URL} = require('../../../main/idena-social-protocol')
 
-describe('idena.social v12.9 desktop RPC boundary', () => {
-  it('targets the exact v12 contract', () => {
+describe('idena.social desktop RPC boundary', () => {
+  it('allows only bounded read-only RPC requests for the post cost preview', () => {
+    const from = '0x0000000000000000000000000000000000000001'
+    const payload = `0x0a2401551220${'00'.repeat(32)}1002`
+    const store = {type: 21, from, payload}
+    expect(validateSocialRpcRequest('cid', 'ipfs_cid', ['0x1234'])).toBeNull()
+    expect(validateSocialRpcRequest('bad-cid', 'ipfs_cid', ['0x123'])).toBe(
+      'invalid_rpc_params'
+    )
+    expect(
+      validateSocialRpcRequest('store', 'bcn_estimateTx', [store])
+    ).toBeNull()
+    expect(
+      validateSocialRpcRequest('bad-store', 'bcn_estimateTx', [
+        {...store, type: 16},
+      ])
+    ).toBe('invalid_rpc_params')
+    expect(
+      validateSocialRpcRequest('extra-store', 'bcn_estimateTx', [
+        {...store, amount: 1},
+      ])
+    ).toBe('invalid_rpc_params')
+  })
+
+  it('targets the exact v7 contract', () => {
     expect(SOCIAL_CONTRACT_ADDRESS).toBe(
-      '0x840e092e31e9656fF15E541505039ed77585338E'
+      '0x4f6b6EcC66d23Ae91ff8074A56E840E9623e5CE6'
     )
   })
 
   it('uses the isolated read-only Electron origin in every runtime', () => {
     expect(SOCIAL_EMBED_DOCUMENT_PATH).toBe(IDENA_SOCIAL_ENTRY_URL)
     expect(SOCIAL_EMBED_ORIGIN).toBe('idena-social://app')
-    expect(SOCIAL_MESSAGE_CRYPTO_VERSION).toBe('host-v1')
+    expect(SOCIAL_MESSAGE_CRYPTO_VERSION).toBe('host-v7')
   })
 
   it('accepts bootstrap messages only from the exact embedded frame origin', () => {
@@ -347,7 +370,7 @@ describe('idena.social v12.9 desktop RPC boundary', () => {
       from: '0x0000000000000000000000000000000000000001',
       contract: SOCIAL_CONTRACT_ADDRESS,
       method: 'makePost',
-      amount: '0.00001',
+      amount: '0',
       args: [{format: 'string', index: 0, value: '{"message":"hello"}'}],
       maxFee: '0.1',
     }
@@ -366,118 +389,51 @@ describe('idena.social v12.9 desktop RPC boundary', () => {
     ).toBe('invalid_social_contract_call')
   })
 
-  it('allows DM fee estimates while preserving the pinned contract and exact amounts', () => {
+  it('allows bounded v7 messages and fee estimates without granting other contract calls', () => {
     const messageCall = {
       from: '0x0000000000000000000000000000000000000001',
       contract: SOCIAL_CONTRACT_ADDRESS,
       method: 'sendMessage',
-      amount: '0.00002',
-      args: [
-        {
-          format: 'string',
-          index: 0,
-          value: JSON.stringify({
-            message: [
-              Buffer.from('sender ciphertext').toString('base64'),
-              Buffer.from('recipient ciphertext').toString('base64'),
-            ],
-            messageHash: '11'.repeat(32),
-            encrypted: true,
-          }),
-        },
-      ],
+      amount: '0',
       maxFee: '0.1',
-    }
-
-    expect(
-      validateSocialRpcRequest('dm-1', 'contract_call', [messageCall])
-    ).toBeNull()
-    expect(
-      validateSocialRpcRequest('dm-estimate', 'contract_estimateCall', [
-        {...messageCall, maxFee: '10'},
-      ])
-    ).toBeNull()
-    expect(
-      validateSocialRpcRequest('post-estimate', 'contract_estimateCall', [
-        {...messageCall, method: 'makePost', amount: '0.00001'},
-      ])
-    ).toBe('invalid_social_contract_call')
-    expect(
-      validateSocialRpcRequest(
-        'other-contract-estimate',
-        'contract_estimateCall',
-        [
-          {
-            ...messageCall,
-            contract: '0x0000000000000000000000000000000000000002',
-          },
-        ]
-      )
-    ).toBe('invalid_social_contract_call')
-    expect(
-      validateSocialRpcRequest(
-        'wrong-amount-estimate',
-        'contract_estimateCall',
-        [{...messageCall, amount: '0.00001'}]
-      )
-    ).toBe('invalid_social_contract_call')
-    expect(
-      validateSocialRpcRequest('excess-fee-estimate', 'contract_estimateCall', [
-        {...messageCall, maxFee: '20.000000000000000001'},
-      ])
-    ).toBe('invalid_social_contract_call')
-    const messageArgument = JSON.parse(messageCall.args[0].value)
-    const callWithCount = (count, maxFee) => ({
-      ...messageCall,
-      maxFee,
       args: [
-        {
-          ...messageCall.args[0],
-          value: JSON.stringify({
-            ...messageArgument,
-            message: Array(count).fill('YQ=='),
-          }),
-        },
+        {format: 'string', index: 0, value: '{}'},
+        {format: 'hex', index: 1, value: '0x0101aabb'},
       ],
-    })
-    for (const [count, limit] of [
-      [2, 20],
-      [6, 20],
-      [16, 20],
-    ]) {
-      for (const rpcMethod of ['contract_call', 'contract_estimateCall']) {
-        expect(
-          validateSocialRpcRequest(`fee-${rpcMethod}-${count}`, rpcMethod, [
-            callWithCount(count, String(limit)),
-          ])
-        ).toBeNull()
-        expect(
-          validateSocialRpcRequest(
-            `excess-fee-${rpcMethod}-${count}`,
-            rpcMethod,
-            [callWithCount(count, `${limit}.000000000000000001`)]
-          )
-        ).toBe('invalid_social_contract_call')
-      }
     }
-    for (const count of [0, 1, 17]) {
-      expect(
-        validateSocialRpcRequest(
-          `invalid-count-${count}`,
-          'contract_estimateCall',
-          [callWithCount(count, '10')]
+    for (const method of ['contract_call', 'contract_estimateCall']) {
+      expect(validateSocialRpcRequest('dm', method, [messageCall])).toBeNull()
+      for (const changed of [
+        {...messageCall, amount: '0.00002'},
+        {...messageCall, maxFee: '20.000000000000000001'},
+        {...messageCall, contract: `0x${'2'.repeat(40)}`},
+        {...messageCall, args: messageCall.args.slice(0, 1)},
+        {...messageCall, privateKey: 'secret'},
+      ])
+        expect(validateSocialRpcRequest('bad', method, [changed])).toBe(
+          'invalid_social_contract_call'
         )
-      ).toBe('invalid_social_contract_call')
     }
-    expect(
-      validateSocialRpcRequest('dm-2', 'contract_call', [
-        {...messageCall, amount: '0.00001'},
-      ])
-    ).toBe('invalid_social_contract_call')
-    expect(
-      validateSocialRpcRequest('dm-3', 'contract_call', [
-        {...messageCall, amount: '0.00003'},
-      ])
-    ).toBe('invalid_social_contract_call')
+  })
+
+  it('bounds the host-v7 crypto request and rejects extra fields', () => {
+    const payload = {
+      operation: 'decrypt-message-v7',
+      address: `0x${'1'.repeat(40)}`,
+      sender: `0x${'2'.repeat(40)}`,
+      txHash: `0x${'3'.repeat(64)}`,
+      contentHex: '0x0101aabb',
+    }
+    expect(validateSocialCryptoRequest('v7', payload)).toBeNull()
+    for (const changed of [
+      {...payload, contentHex: '0xabc'},
+      {...payload, txHash: 'invalid'},
+      {...payload, privateKey: 'secret'},
+      {...payload, contentHex: `0x${'00'.repeat(1024 * 1024 + 1)}`},
+    ]) {
+      expect(validateSocialCryptoRequest('v7', changed)).toBe(
+        'invalid_crypto_request'
+      )
+    }
   })
 })

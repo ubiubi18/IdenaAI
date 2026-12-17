@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import RpcPostMessageUIComponent from './RpcPostMessageUIComponent';
-import { parseDirectDelivery } from '../logic/directDelivery';
+import type { MessageKind } from '../logic/messageFormat';
 
 type ModalRpcSendMessageComponentProps = {
-    modalRpcSendMessageRef: React.RefObject<{ location: string; recipients: string[]; replyToMessageId?: string; }>,
-    submitMessageHandler: (location: string, recipients: string[], replyToMessageId?: string | undefined, storeTextIpfs?: boolean | undefined, storeMediaIpfs?: boolean | undefined) => Promise<void>,
+    modalRpcSendMessageRef: React.RefObject<{ location: string; recipients: string[]; kind: MessageKind; replyToMessageId?: string; }>,
+    submitMessageHandler: (location: string, recipients: string[], kind: MessageKind, replyToMessageId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => Promise<void>,
     closeModal: () => void,
 };
 
@@ -16,15 +16,12 @@ function ModalRpcSendMessageComponent(props: ModalRpcSendMessageComponentProps) 
         closeModal,
     } = props;
 
-    const [storeTextIpfs, setStoreTextIpfs] = useState<boolean>(() => {
-        const textarea = document.getElementById(`message-input-${modalRpcSendMessageRef.current.location}`) as HTMLTextAreaElement | null;
-        return !parseDirectDelivery(textarea?.value ?? '');
-    });
+    const [storeTextIpfs, setStoreTextIpfs] = useState<boolean>(true);
     const [storeMediaIpfs, setStoreMediaIpfs] = useState<boolean>(true);
 
     const localSubmitMessageHandler = () => {
-        const { location, recipients, replyToMessageId } = modalRpcSendMessageRef.current;
-        submitMessageHandler(location, recipients, replyToMessageId, storeTextIpfs, storeMediaIpfs);
+        const { location, recipients, kind, replyToMessageId } = modalRpcSendMessageRef.current;
+        submitMessageHandler(location, recipients, kind, replyToMessageId, storeTextIpfs, storeMediaIpfs);
         closeModal();
     };
 
@@ -40,7 +37,7 @@ function ModalRpcSendMessageComponent(props: ModalRpcSendMessageComponentProps) 
                     storeMediaIpfs={storeMediaIpfs}
                     setStoreMediaIpfs={setStoreMediaIpfs}
                     localSubmitHandler={localSubmitMessageHandler}
-                    submitText={'Review fee'}
+                    submitText={'Send'}
                 />
             </div>
         </div>

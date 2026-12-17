@@ -4,6 +4,9 @@ const {
   decimalToAtoms,
   socialContractCallRequiresConfirmation,
   validateSocialContractCall,
+  validateSocialContractEstimate,
+  validateSocialCidRequest,
+  validateSocialStoreEstimateRequest,
   validateSocialProfileCall,
   validateSocialProfilePictureCid,
   validateSocialProfileReadMap,
@@ -11,52 +14,125 @@ const {
 
 function makeCall(overrides = {}) {
   const method = overrides.method || 'makePost'
-  let defaultArgument = {message: 'hello'}
-  if (method === 'sendTip') {
-    defaultArgument = {postId: 'post-1', tipAmount: '2.5'}
-  } else if (method === 'sendMessage') {
-    defaultArgument = {
-      message: [
-        Buffer.from('sender ciphertext').toString('base64'),
-        Buffer.from('recipient ciphertext').toString('base64'),
-      ],
-      messageHash: '11'.repeat(32),
-      encrypted: true,
-    }
-  }
+  let defaultArgument = {}
+  if (method === 'sendTip')
+    defaultArgument = {postId: '1', tipAmount: '2500000000000000000'}
+  if (method === 'makePost') defaultArgument = {message: 'hello'}
   const argument = overrides.argument || defaultArgument
-  const amount =
-    overrides.amount ||
-    {
-      makePost: '0.00001',
-      sendMessage: '0.00002',
-      sendTip: '2.5',
-    }[method]
-
+  const args = [{format: 'string', index: 0, value: JSON.stringify(argument)}]
+  if (['sendMessage', 'sendPublicMessage'].includes(method))
+    args.push({
+      format: 'hex',
+      index: 1,
+      value: method === 'sendMessage' ? '0x0101aabb' : '0x01007b7d',
+    })
   return {
     from: '0x0000000000000000000000000000000000000001',
-    contract: '0x840e092e31e9656fF15E541505039ed77585338E',
+    contract: '0x4f6b6EcC66d23Ae91ff8074A56E840E9623e5CE6',
     method,
-    amount,
-    args: [{format: 'string', index: 0, value: JSON.stringify(argument)}],
+    amount: overrides.amount ?? (method === 'sendTip' ? '2.5' : '0'),
+    args,
     maxFee: '0.1',
   }
 }
 
-function makeMessageCall(ciphertextCount) {
-  return makeCall({
-    method: 'sendMessage',
-    argument: {
-      message: Array.from({length: ciphertextCount}, (_, index) =>
-        Buffer.from(`ciphertext ${index}`).toString('base64')
-      ),
-      messageHash: '11'.repeat(32),
-      encrypted: true,
-    },
-  })
-}
-
 describe('social contract-call policy', () => {
+  it('accepts up to five aligned post media references and rejects a sixth', () => {
+    const cid =
+      'ipfs://bafkreid2dh2cxo7bujvcz3xpctxtz27fm6v6zeq3aohwwvxgmaqv2juvou'
+    const argument = {
+      message: 'photos',
+      media: Array(5).fill(cid),
+      mediaType: Array(5).fill('image/webp'),
+    }
+    expect(validateSocialContractCall(makeCall({argument}))).toBeNull()
+    expect(
+      validateSocialContractCall(
+        makeCall({
+          argument: {
+            ...argument,
+            media: [...argument.media, cid],
+            mediaType: [...argument.mediaType, 'image/webp'],
+          },
+        })
+      )
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractCall(
+        makeCall({argument: {...argument, media: ['ipfs://bad']}})
+      )
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractCall(
+        makeCall({argument: {...argument, mediaType: []}})
+      )
+    ).toBe('invalid_social_contract_call')
+  })
+
+  it('bounds read-only post cost requests and accepts fee estimates without maxFee', () => {
+    const call = makeCall()
+    const {maxFee, ...estimate} = call
+    expect(validateSocialContractEstimate(estimate)).toBeNull()
+    expect(
+      validateSocialContractEstimate({
+        ...estimate,
+        contract: `0x${'1'.repeat(40)}`,
+      })
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractEstimate({...call, maxFee: '10.000000000000000001'})
+    ).toBe('invalid_social_contract_call')
+    expect(validateSocialCidRequest(['0x1234'])).toBeNull()
+    expect(validateSocialCidRequest(['0x123'])).toBe('invalid_rpc_params')
+    expect(validateSocialCidRequest([`0x${'aa'.repeat(900001)}`])).toBe(
+      'invalid_rpc_params'
+    )
+
+    const payload = `0x0a2401551220${'00'.repeat(32)}1002`
+    const request = {type: 21, from: call.from, payload}
+    expect(validateSocialStoreEstimateRequest([request])).toBeNull()
+    expect(validateSocialStoreEstimateRequest([{...request, type: 16}])).toBe(
+      'invalid_rpc_params'
+    )
+    expect(
+      validateSocialStoreEstimateRequest([
+        {...request, payload: payload.slice(0, -2)},
+      ])
+    ).toBe('invalid_rpc_params')
+    expect(validateSocialStoreEstimateRequest([{...request, amount: 1}])).toBe(
+      'invalid_rpc_params'
+    )
+  })
+
+  it.each(['audio/webm', 'audio/x-m4a'])(
+    'accepts %s from the v17 media composer',
+    (mediaType) => {
+      const call = makeCall({
+        argument: {
+          message: '',
+          media: [Buffer.from('webm test media').toString('base64')],
+          mediaType: [mediaType],
+        },
+      })
+      expect(validateSocialContractCall(call)).toBeNull()
+      expect(
+        validateSocialContractCall({
+          ...call,
+          args: [
+            {
+              format: 'string',
+              index: 0,
+              value: JSON.stringify({
+                ...JSON.parse(call.args[0].value),
+                mediaType: ['text/html'],
+              }),
+            },
+          ],
+        })
+      ).toBe('invalid_social_contract_call')
+    }
+  )
+
   it('accepts only the pinned contract and expected method payloads', () => {
     expect(validateSocialContractCall(makeCall())).toBeNull()
     expect(
@@ -71,91 +147,88 @@ describe('social contract-call policy', () => {
     ).toBe('invalid_social_contract_call')
   })
 
-  it('accepts the exact DM amount without widening other calls', () => {
+  it('uses zero value and two arguments for both v7 message methods', () => {
+    for (const method of ['sendMessage', 'sendPublicMessage']) {
+      const call = makeCall({method})
+      expect(validateSocialContractCall(call)).toBeNull()
+      expect(validateSocialContractCall({...call, amount: '0.00002'})).toBe(
+        'invalid_social_contract_call'
+      )
+      expect(
+        validateSocialContractCall({...call, args: call.args.slice(0, 1)})
+      ).toBe('invalid_social_contract_call')
+      expect(
+        validateSocialContractCall({
+          ...call,
+          args: [...call.args, call.args[1]],
+        })
+      ).toBe('invalid_social_contract_call')
+      expect(validateSocialContractCall({...call, maxFee: '20'})).toBeNull()
+      expect(
+        validateSocialContractCall({...call, maxFee: '20.000000000000000001'})
+      ).toBe('invalid_social_contract_call')
+    }
+  })
+
+  it('rejects wrong visibility, legacy payloads, oversized content and hidden extra arguments', () => {
+    const call = makeCall({method: 'sendMessage'})
+    for (const value of [
+      '0x01007b7d',
+      '0x0201aabb',
+      '0xabc',
+      `0x0101${'ff'.repeat(1024 * 1024)}`,
+    ]) {
+      expect(
+        validateSocialContractCall({
+          ...call,
+          args: [call.args[0], {...call.args[1], value}],
+        })
+      ).toBe('invalid_social_contract_call')
+    }
+    expect(
+      validateSocialContractCall({
+        ...call,
+        args: [{...call.args[0], value: '{"encrypted":true}'}, call.args[1]],
+      })
+    ).toBe('invalid_social_contract_call')
+    expect(
+      validateSocialContractCall({
+        ...call,
+        args: [call.args[0], {...call.args[1], index: 2}],
+      })
+    ).toBe('invalid_social_contract_call')
+  })
+
+  it('accepts bounded v7 likes and deletes while refusing legacy IDs and old contracts', () => {
+    for (const method of ['like', 'unlike']) {
+      const call = {
+        ...makeCall({method}),
+        args: [{format: 'hex', index: 0, value: '0x0100000000000000'}],
+      }
+      expect(validateSocialContractCall(call)).toBeNull()
+      expect(
+        validateSocialContractCall({
+          ...call,
+          args: [{...call.args[0], value: '0x0000000000000000'}],
+        })
+      ).toBe('invalid_social_contract_call')
+    }
     expect(
       validateSocialContractCall(
-        makeCall({method: 'sendMessage', amount: '0.00002'})
+        makeCall({method: 'deletePost', argument: {postId: '1'}})
       )
     ).toBeNull()
     expect(
       validateSocialContractCall(
-        makeCall({method: 'sendMessage', amount: '0.00001'})
+        makeCall({method: 'deletePost', argument: {postId: 'v6-1'}})
       )
     ).toBe('invalid_social_contract_call')
     expect(
-      validateSocialContractCall(
-        makeCall({method: 'sendMessage', amount: '0.00003'})
-      )
+      validateSocialContractCall({
+        ...makeCall(),
+        contract: '0x840e092e31e9656fF15E541505039ed77585338E',
+      })
     ).toBe('invalid_social_contract_call')
-    expect(
-      validateSocialContractCall(
-        makeCall({method: 'makePost', amount: '0.00002'})
-      )
-    ).toBe('invalid_social_contract_call')
-  })
-
-  it('accepts 2 through 16 ciphertexts for direct and group messages', () => {
-    for (const count of [2, 3, 6, 16]) {
-      expect(validateSocialContractCall(makeMessageCall(count))).toBeNull()
-    }
-  })
-
-  it('rejects message ciphertext counts outside the supported range', () => {
-    for (const count of [0, 1, 17]) {
-      expect(validateSocialContractCall(makeMessageCall(count))).toBe(
-        'invalid_social_contract_call'
-      )
-    }
-  })
-
-  it('limits message fees to 20 IDNA while posts and tips stay at 10', () => {
-    for (const [count, limit] of [
-      [2, 20],
-      [6, 20],
-      [16, 20],
-    ]) {
-      const call = makeMessageCall(count)
-      expect(
-        validateSocialContractCall({...call, maxFee: String(limit)})
-      ).toBeNull()
-      expect(
-        validateSocialContractCall({
-          ...call,
-          maxFee: `${limit}.000000000000000001`,
-        })
-      ).toBe('invalid_social_contract_call')
-    }
-
-    for (const method of ['makePost', 'sendTip']) {
-      expect(
-        validateSocialContractCall({
-          ...makeCall({method}),
-          maxFee: '10.000000000000000001',
-        })
-      ).toBe('invalid_social_contract_call')
-    }
-  })
-
-  it('keeps ciphertext, hash, and argument limits for group messages', () => {
-    const groupArgument = JSON.parse(makeMessageCall(3).args[0].value)
-    const invalidArguments = [
-      {
-        ...groupArgument,
-        message: [...groupArgument.message.slice(0, 2), 'not-base64'],
-      },
-      {...groupArgument, messageHash: 'not-a-hash'},
-      {...groupArgument, encrypted: false},
-      {
-        ...groupArgument,
-        message: Array(16).fill(Buffer.alloc(64 * 1024).toString('base64')),
-      },
-    ]
-
-    for (const argument of invalidArguments) {
-      expect(
-        validateSocialContractCall(makeCall({method: 'sendMessage', argument}))
-      ).toBe('invalid_social_contract_call')
-    }
   })
 
   it('rejects value and argument substitution', () => {
@@ -167,7 +240,7 @@ describe('social contract-call policy', () => {
         makeCall({
           method: 'sendTip',
           amount: '2.5',
-          argument: {postId: 'post-1', tipAmount: '3'},
+          argument: {postId: '1', tipAmount: '3000000000000000000'},
         })
       )
     ).toBe('invalid_social_contract_call')
@@ -194,6 +267,12 @@ describe('social contract-call policy', () => {
   })
 
   it('uses exact 18-decimal integer conversion and confirms tips', () => {
+    expect(
+      socialContractCallRequiresConfirmation(
+        makeCall({method: 'sendTip'}),
+        'contract_estimateCall'
+      )
+    ).toBe(false)
     expect(decimalToAtoms('0.00001')).toBe(10000000000000n)
     expect(decimalToAtoms('1.000000000000000001')).toBe(1000000000000000001n)
     expect(decimalToAtoms('1e3')).toBeNull()

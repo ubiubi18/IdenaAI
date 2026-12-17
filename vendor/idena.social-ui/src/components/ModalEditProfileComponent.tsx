@@ -1,13 +1,14 @@
 import Decimal from 'decimal.js';
 import { useEffect, useState } from 'react';
 import { getProfilePictureWithRpc, storeFileToIpfs, type RpcClient } from '../logic/asyncUtils';
-import { getEditStanding, getVouchedPaymentWithRpc, makeProfilePicture, prepareProfileCall, PROFILE_BIO_MAX, PROFILE_NAME_RULE, readProfileWithRpc, waitForProfileCall, type PreparedProfileCall, type ProfileCall, type ProfileFields } from '../logic/profileEdit';
+import { getEditStanding, getProfileConfirmMinutes, getVouchedPaymentWithRpc, makeProfilePicture, prepareProfileCall, PROFILE_BIO_MAX, PROFILE_NAME_RULE, readProfileWithRpc, waitForProfileCall, type PreparedProfileCall, type ProfileCall, type ProfileFields } from '../logic/profileEdit';
+import type { LoginMethod } from '../logic/session';
 import ObjectUrlImageComponent from './ObjectUrlImageComponent';
 
 type ModalEditProfileComponentProps = {
     rpcClient: RpcClient,
     postersAddress: string,
-    makePostsWith: string,
+    loginMethod: LoginMethod,
     sendProfileCallHandler: (prepared: PreparedProfileCall) => Promise<{ error?: string }>,
     profileUpdatedHandler: () => Promise<void>,
 };
@@ -23,16 +24,16 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
     const {
         rpcClient,
         postersAddress,
-        makePostsWith,
+        loginMethod,
         sendProfileCallHandler,
         profileUpdatedHandler,
     } = props;
 
     const address = postersAddress.toLowerCase();
-    const canUpload = makePostsWith === 'rpc';
+    // Storing the picture on IPFS needs ipfs_add, which only your own node offers.
+    const canUpload = loginMethod === 'rpc';
 
     const [saved, setSaved] = useState<ProfileFields>();
-    const [loadError, setLoadError] = useState('');
     const [name, setName] = useState('');
     const [bio, setBio] = useState('');
     const [pictureUrl, setPictureUrl] = useState('');
@@ -47,7 +48,7 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
     useEffect(() => {
         let ignore = false;
 
-        void (async () => {
+        (async () => {
             const [ profile, { own, standing } ] = await Promise.all([readProfileWithRpc(rpcClient, address), getEditStanding(rpcClient, address)]);
             const [ picture, payment ] = await Promise.all([
                 getProfilePictureWithRpc(rpcClient, profile.picture, address),
@@ -61,10 +62,8 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
             setName(profile.name);
             setBio(profile.bio);
             setPictureUrl(profile.picture);
-            setPicturePreview(picture);
-        })().catch(() => {
-            if (!ignore) setLoadError('Could not load your profile. Check your node connection and reopen this dialog.');
-        });
+            setPicturePreview(picture ?? null);
+        })();
 
         return () => {
             ignore = true;
@@ -81,74 +80,64 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
             return false;
         }
 
-        setStatus(section, { text: canUpload ? 'Sent. Waiting for the next block…' : 'Sign the transaction in the Idena app tab. Waiting for it to reach a block…' });
+        const signedInWebApp = loginMethod === 'address';
+        setStatus(section, { text: signedInWebApp ? 'Sign the transaction in the Idena Web App tab. Waiting for it to reach a block…' : 'Sent. Waiting for the next block…' });
 
-        if (!await waitForProfileCall(rpcClient, address, prepared.call)) {
-            setStatus(section, { text: 'Not confirmed after 5 minutes. If you signed it, check it in the explorer: the contract may have refused it.', error: true });
+        if (!await waitForProfileCall(rpcClient, address, prepared.call, signedInWebApp)) {
+            setStatus(section, { text: `Not confirmed after ${getProfileConfirmMinutes(signedInWebApp)} minutes. ${signedInWebApp ? 'If you signed it, check' : 'Check'} it in the explorer: the contract may have refused it.`, error: true });
             return false;
         }
 
-        try {
-            await profileUpdatedHandler();
-            setStatus(section, { text: 'Saved.' });
-        } catch {
-            setStatus(section, { text: 'Saved on-chain. Reopen your profile to refresh the display.' });
-        }
+        await profileUpdatedHandler();
+        setStatus(section, { text: 'Saved.' });
         return true;
     };
 
     const saveName = async (call: ProfileCall) => {
         setBusy('name');
         setStatus('name', { text: 'Checking…' });
-        try {
-            const prepared = await prepareProfileCall(rpcClient, address, call);
-            if (prepared.error) {
-                setStatus('name', { text: prepared.error, error: true });
-            } else if (await runCall('name', prepared)) {
-                const newName = call.method === 'claimName' ? call.args.name : '';
-                setSaved((current) => current && { ...current, name: newName });
-                setName(newName);
-            }
-        } catch {
-            setStatus('name', { text: 'Could not save your name. Check your node and try again.', error: true });
-        } finally {
-            setBusy('');
+
+        const prepared = await prepareProfileCall(rpcClient, address, call);
+        if (prepared.error) {
+            setStatus('name', { text: prepared.error, error: true });
+        } else if (await runCall('name', prepared)) {
+            const newName = call.method === 'claimName' ? call.args.name : '';
+            setSaved((current) => current && { ...current, name: newName });
+            setName(newName);
         }
+
+        setBusy('');
     };
 
     const saveProfile = async () => {
         setBusy('profile');
         setStatus('profile', { text: 'Checking…' });
 
-        try {
-            const call: ProfileCall = { method: 'setProfile', args: { bio, picture: pictureToUpload ? PICTURE_URL_PLACEHOLDER : pictureUrl } };
-            let prepared = await prepareProfileCall(rpcClient, address, call);
+        const call: ProfileCall = { method: 'setProfile', args: { bio, picture: pictureToUpload ? PICTURE_URL_PLACEHOLDER : pictureUrl } };
+        let prepared = await prepareProfileCall(rpcClient, address, call);
 
-            if (!prepared.error && pictureToUpload) {
-                setStatus('profile', { text: 'Uploading the picture…' });
-                const uploadedUrl = await storeFileToIpfs(rpcClient, new Uint8Array(await pictureToUpload.arrayBuffer()), address);
+        if (!prepared.error && pictureToUpload) {
+            setStatus('profile', { text: 'Uploading the picture…' });
+            const uploadedUrl = await storeFileToIpfs(rpcClient, new Uint8Array(await pictureToUpload.arrayBuffer()), address);
 
-                prepared = uploadedUrl
-                    ? { ...prepared, call: { method: 'setProfile', args: { bio, picture: uploadedUrl } } }
-                    : { ...prepared, error: 'The picture could not be uploaded to IPFS. Try again.' };
-            }
-
-            if (prepared.error) {
-                setStatus('profile', { text: prepared.error, error: true });
-            } else if (prepared.call.method === 'setProfile') {
-                const newPictureUrl = prepared.call.args.picture;
-                setPictureUrl(newPictureUrl);
-                setPictureToUpload(null);
-
-                if (await runCall('profile', prepared)) {
-                    setSaved((current) => current && { ...current, bio, picture: newPictureUrl });
-                }
-            }
-        } catch {
-            setStatus('profile', { text: 'Could not save your profile. Check your node and try again.', error: true });
-        } finally {
-            setBusy('');
+            prepared = uploadedUrl
+                ? { ...prepared, call: { method: 'setProfile', args: { bio, picture: uploadedUrl } } }
+                : { ...prepared, error: 'The picture could not be uploaded to IPFS. Try again.' };
         }
+
+        if (prepared.error) {
+            setStatus('profile', { text: prepared.error, error: true });
+        } else if (prepared.call.method === 'setProfile') {
+            const newPictureUrl = prepared.call.args.picture;
+            setPictureUrl(newPictureUrl);
+            setPictureToUpload(null);
+
+            if (await runCall('profile', prepared)) {
+                setSaved((current) => current && { ...current, bio, picture: newPictureUrl });
+            }
+        }
+
+        setBusy('');
     };
 
     const choosePicture = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -201,8 +190,7 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
             <div className="sticky top-0 z-[5] flex h-[53px] items-center bg-canvas/65 pl-14 pr-4 backdrop-blur-md">
                 <h2 className="text-xl/6 font-extrabold">Edit profile</h2>
             </div>
-            {!saved && !loadError && <p className="px-4 pb-4 text-[15px]/5 text-ink-muted">Loading your profile…</p>}
-            {loadError && <p className="px-4 pb-4 text-[15px]/5 text-danger">{loadError}</p>}
+            {!saved && <p className="px-4 pb-4 text-[15px]/5 text-ink-muted">Loading your profile…</p>}
             {saved && <div className="px-4 pb-4 text-[15px]/5">
                 <section>
                     <label className="block">
@@ -242,7 +230,7 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
                     {!isHuman && <p className="mt-3 rounded-lg bg-surface px-3 py-2 text-[13px] text-ink">You are not Human yet, so your picture will only be visible once you reach Human status.</p>}
                     <p className="mt-2 text-[13px] text-ink-muted">
                         Shown while you are Human, and on posts you made as a Human.
-                        {canUpload ? ' Your image is cropped to a 256×256 WebP of at most 32 KB and stored on IPFS.' : ' Uploading needs Make posts with: RPC (the public node cannot store files). Here you can use an image already on IPFS: a still WebP, 256×256 or smaller, of at most 32 KB.'}
+                        {canUpload ? ' Your image is cropped to a 256×256 WebP of at most 32 KB and stored on IPFS.' : ' Uploading needs logging in with your own node (the public node cannot store files). Here you can use an image already on IPFS: a still WebP, 256×256 or smaller, of at most 32 KB.'}
                     </p>
                     <label className="mt-4 block">
                         <span className="block font-bold">Bio</span>
@@ -260,7 +248,7 @@ function ModalEditProfileComponent(props: ModalEditProfileComponentProps) {
                         <button type="button" className="btn-primary h-9 px-4 text-[15px]" disabled={!!busy || !profileChanged} onClick={saveProfile}>Save bio and picture</button>
                     </div>
                 </section>
-                <p className="mt-5 border-t border-line pt-4 text-[13px] text-ink-muted">Each save is a transaction, about 1 iDNA. Your balance must also cover its max fee, up to about 7 iDNA the first time in an epoch; only the gas used is charged. Changes show after the next block.{vouchedPayment && ` Changes requiring a voucher payment (about ${vouchedPayment.toDecimalPlaces(2, Decimal.ROUND_UP)} iDNA) are unavailable in this app.`}</p>
+                <p className="mt-5 border-t border-line pt-4 text-[13px] text-ink-muted">Each save is a transaction, about 1 iDNA. Your balance must also cover its max fee, up to about 7 iDNA the first time in an epoch; only the gas used is charged. Changes show after the next block.{vouchedPayment && ` As a vouched member, saving your name or your bio and picture also sends about ${vouchedPayment.toDecimalPlaces(2, Decimal.ROUND_UP)} iDNA, which the contract burns.`}</p>
             </div>}
         </div>
     </>);

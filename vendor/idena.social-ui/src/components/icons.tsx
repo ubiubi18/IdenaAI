@@ -67,6 +67,14 @@ export function TopicsIcon({ className, filled }: IconProps) {
     );
 }
 
+export function ActivityIcon({ className, filled }: IconProps) {
+    return (
+        <svg {...svgProps} className={className} strokeWidth={filled ? 2.75 : svgProps.strokeWidth}>
+            <path d="M2.75 12h4l2.75-6.75 5 13.5 2.75-6.75h4" />
+        </svg>
+    );
+}
+
 export function ReplyIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
@@ -103,11 +111,20 @@ export function ImageIcon({ className }: IconProps) {
     );
 }
 
-export function CopyIcon({ className }: IconProps) {
+export function LogInIcon({ className, filled }: IconProps) {
+    return (
+        <svg {...svgProps} className={className} strokeWidth={filled ? 2.75 : svgProps.strokeWidth}>
+            <path d="M14.25 3.75h4c.55 0 1 .45 1 1v14.5c0 .55-.45 1-1 1h-4" />
+            <path d="M10.25 7.75 14.5 12l-4.25 4.25M14.5 12H4.25" />
+        </svg>
+    );
+}
+
+export function LogOutIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
-            <rect x="8.75" y="8.75" width="11.5" height="11.5" rx="2" />
-            <path d="M15.25 8.75V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.25a2 2 0 0 0 2 2h2.75" />
+            <path d="M9.75 3.75h-4c-.55 0-1 .45-1 1v14.5c0 .55.45 1 1 1h4" />
+            <path d="M15.75 7.75 20 12l-4.25 4.25M20 12H9.75" />
         </svg>
     );
 }
@@ -158,6 +175,14 @@ export function ArrowLeftIcon({ className }: IconProps) {
     );
 }
 
+export function ArrowRightIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M4.5 12h15M13.25 5.75 19.5 12l-6.25 6.25" />
+        </svg>
+    );
+}
+
 export function ArrowUpIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
@@ -179,6 +204,19 @@ export function CloseIcon({ className }: IconProps) {
     return (
         <svg {...svgProps} className={className}>
             <path d="M6 6l12 12M18 6 6 18" />
+        </svg>
+    );
+}
+
+export function GripIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className} fill="currentColor" stroke="none">
+            <circle cx="9" cy="6" r="1.6" />
+            <circle cx="15" cy="6" r="1.6" />
+            <circle cx="9" cy="12" r="1.6" />
+            <circle cx="15" cy="12" r="1.6" />
+            <circle cx="9" cy="18" r="1.6" />
+            <circle cx="15" cy="18" r="1.6" />
         </svg>
     );
 }
@@ -232,6 +270,31 @@ export function MoreIcon({ className }: IconProps) {
             <circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
             <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
             <circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+    );
+}
+
+export function ShieldIcon({ className, filled }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M12 3.25 4.75 6v5.5c0 4.5 3.1 8.3 7.25 9.25 4.15-.95 7.25-4.75 7.25-9.25V6z" fill={fillWhen(filled)} />
+        </svg>
+    );
+}
+
+export function FlagIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M5.75 20.75V4M5.75 4.75h11.5l-2.5 4.25 2.5 4.25H5.75" />
+        </svg>
+    );
+}
+
+export function DocumentIcon({ className }: IconProps) {
+    return (
+        <svg {...svgProps} className={className}>
+            <path d="M13.75 3.25H6.75c-.55 0-1 .45-1 1v15.5c0 .55.45 1 1 1h10.5c.55 0 1-.45 1-1V7.75z" />
+            <path d="M13.75 3.25v4.5h4.5M9 12.25h6M9 15.75h6" />
         </svg>
     );
 }

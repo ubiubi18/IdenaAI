@@ -1,14 +1,16 @@
 import Decimal from "decimal.js";
 import * as secp256k1 from "@noble/secp256k1";
 import { keccak_256 } from "js-sha3";
-import { CallContractAttachment, contractArgumentFormat, hexToUint8Array, privateKeyToPublicKey, publicKeyToAddress, toHexString, Transaction, transactionType } from "idena-sdk-js-lite";
-import type { PostActivityItem, PostFinderTransaction, PostMediaAttachment } from "../App.exports";
+import { CallContractAttachment, contractArgumentFormat, hexToUint8Array, privateKeyToPublicKey, publicKeyToAddress, toHexString, Transaction } from "idena-sdk-js-lite";
+import type { NotificationItem, PostFinderTransaction, PostMediaAttachment } from "../App.exports";
 import { type Post, type Poster } from "./asyncUtils";
+import { isAddressBanned } from "./moderation";
 
 export const likeEmoji = '❤️';
 export const dnaBase = 1e18;
 
 export function getProfileName(poster?: Poster) {
+    if (poster?.address && isAddressBanned(poster.address)) return undefined;
     return poster?.name || undefined;
 }
 
@@ -242,19 +244,44 @@ export function getBase64FromDataUrl(dataUrl: string) {
     return { base64Media, base64MediaType };
 }
 
-export async function getTextAndMediaForPost(postTextareaElement: HTMLTextAreaElement, postMediaAttachment?: PostMediaAttachment) {
+// Media picked from an IPFS url go as that url, others inline as base64.
+export async function getTextAndMediaForPost(postTextareaElement: HTMLTextAreaElement, postMediaAttachments: PostMediaAttachment[] = []) {
     const inputText = postTextareaElement.value ?? '';
 
-    const { base64Media, base64MediaType } = postMediaAttachment ? getBase64FromDataUrl(await fileToDataUrl(postMediaAttachment.file)) : {};
+    const media: string[] = [];
+    const mediaType: string[] = [];
 
-    const media = base64Media ? [base64Media] : [];
-    const mediaType = base64MediaType ? [base64MediaType] : [];
+    for (const attachment of postMediaAttachments) {
+        media.push(attachment.ipfsUrl ?? getBase64FromDataUrl(await fileToDataUrl(attachment.file)).base64Media);
+        mediaType.push(attachment.file.type);
+    }
 
     return { inputText, media, mediaType };
 }
 
+// The composers' attachments without the one at index of attachmentId's, or without any of them.
+export const withoutMediaAttachment = (attachments: Record<string, PostMediaAttachment[] | undefined>, attachmentId: string, index?: number) => {
+    const remaining = index === undefined ? [] : (attachments[attachmentId] ?? []).filter((_, attachmentIndex) => attachmentIndex !== index);
+
+    return { ...attachments, [attachmentId]: remaining.length ? remaining : undefined };
+};
+
+// The composers' attachments with attachmentId's one at from moved to to, the others shifting.
+export const withMovedMediaAttachment = (attachments: Record<string, PostMediaAttachment[] | undefined>, attachmentId: string, from: number, to: number) => {
+    const moved = [...(attachments[attachmentId] ?? [])];
+    moved.splice(to, 0, ...moved.splice(from, 1));
+
+    return { ...attachments, [attachmentId]: moved };
+};
+
+// The bytes of the media that would go inline (in the transaction) rather than as an IPFS url.
+export const getInlineMediaBytes = (postMediaAttachments: PostMediaAttachment[] = []) =>
+    postMediaAttachments.reduce((total, attachment) => total + (attachment.ipfsUrl ? 0 : attachment.file.size), 0);
+
+// Contract v7 doesn't read the amount sent with a post or message, so they're sent with none: any minimum fee against
+// spam is the UI's to apply.
 export function getMakePostTransactionPayload(makePostMethod: string, inputPost: string, replyToPostId: string | null, channelId: string | null, media: string[], mediaType: string[]) {
-    const txAmount = new Decimal(0.00001);
+    const txAmount = new Decimal(0);
     const args = [
         {
             format: contractArgumentFormat.String,
@@ -276,18 +303,21 @@ export function getMakePostTransactionPayload(makePostMethod: string, inputPost:
     return { txAmount, args, payload };
 }
 
-export function getSendMessageTransactionPayload(sendMessageMethod: string, inputMessage: string[], inputMessageHash: string) {
-    const txAmount = new Decimal(0.00002);
+// Contract v7: sendMessage(args, content) and sendPublicMessage(args, content). args is left at its default; content,
+// the message as messageFormat encodes it, goes as raw bytes, which the contract never reads.
+export function getSendMessageTransactionPayload(sendMessageMethod: string, content: Uint8Array) {
+    const txAmount = new Decimal(0);
     const args = [
         {
             format: contractArgumentFormat.String,
             index: 0,
-            value: JSON.stringify({
-                message: inputMessage,
-                messageHash: inputMessageHash,
-                encrypted: true,
-            }),
-        }
+            value: '{}',
+        },
+        {
+            format: contractArgumentFormat.Hex,
+            index: 1,
+            value: toHexString(content, true),
+        },
     ];
 
     const payload = new CallContractAttachment();
@@ -297,30 +327,16 @@ export function getSendMessageTransactionPayload(sendMessageMethod: string, inpu
     return { txAmount, args, payload };
 }
 
-export function getCallTransaction(to: string, txAmount: Decimal, nonce: number, epoch: number, maxFeeDna: string, payload: CallContractAttachment) {
-    const tx = new Transaction();
-    tx.type = transactionType.CallContractTx;
-    tx.to = hexToUint8Array(to);
-    tx.amount = txAmount.mul(dnaBase).toString();
-    tx.nonce = nonce;
-    tx.epoch = epoch;
-    tx.maxFee = maxFeeDna;
-    tx.payload = payload.toBytes();
-
-    return tx.toHex();
-}
-
 export function getTimestampFromIndexerApi(indexerApiTimestamp: number) {
-    if (!indexerApiTimestamp) return undefined;
-
+    if (!indexerApiTimestamp) return 0;
     return Math.floor((new Date(indexerApiTimestamp)).getTime() / 1000 );
 }
 
-export function extractPubKeyAddressFromPrivateKey(privateKey: string) {
-    const pubKey = privateKeyToPublicKey(privateKey);
-    const address = publicKeyToAddress(pubKey);
+export function extractPubkeyAddressFromPrivateKey(privateKey: string) {
+    const pubkey = privateKeyToPublicKey(privateKey);
+    const address = publicKeyToAddress(pubkey);
 
-    return { pubKey, address };
+    return { pubkey, address };
 }
 
 export async function encryptAESGCM(data: Uint8Array<ArrayBuffer>, rawSecretKey: Uint8Array<ArrayBuffer>) {
@@ -485,7 +501,6 @@ export function getSpotlightPostDetails(spotlightPost: Post, postsRef: React.Ref
         break;
     }
     default: {
-        // this shouldn't happen.
         break;
     }
     }
@@ -493,80 +508,71 @@ export function getSpotlightPostDetails(spotlightPost: Post, postsRef: React.Ref
     return { replyPostId, discussionPostId, postItemKey, parentPost };
 }
 
-export function getPostActivities(post: Post | undefined, postersAddress: string, postsRef: React.RefObject<Record<string, Post>>) {
-    if (!post) return [];
+export function getNotifications(post: Post, postersAddress: string, postsRef: React.RefObject<Record<string, Post>>) {
     const replyToPost = postsRef.current[post.replyToPostId];
     const ownAddress = postersAddress.toLowerCase();
 
-    let newPostActivities: PostActivityItem[] = [];
+    let newNotifications: NotificationItem[] = [];
 
     if (replyToPost?.poster === ownAddress && post.postLevel === 'Reply') {
-        newPostActivities = [ ...newPostActivities, { timestamp: post.timestamp, postId: post.postId, type: 'reply', read: false } ];
+        newNotifications = [ ...newNotifications, { timestamp: post.timestamp, postId: post.postId, type: 'reply', read: false } ];
     } else if (replyToPost?.poster === ownAddress && post.postLevel === 'Comment') {
-        newPostActivities = [ ...newPostActivities, { timestamp: post.timestamp, postId: post.postId, type: 'commentReply', read: false } ];
+        newNotifications = [ ...newNotifications, { timestamp: post.timestamp, postId: post.postId, type: 'commentReply', read: false } ];
     } else if (post.postLevel === 'Comment' && !post.isLike) {
         const postId = post.channelPostId;
         const channelPost = postsRef.current[postId];
 
-        if (channelPost?.poster === ownAddress) {
-            newPostActivities = [ ...newPostActivities, { timestamp: post.timestamp, postId: post.postId, type: 'comment', read: false } ];
+        if (channelPost.poster === ownAddress) {
+            newNotifications = [ ...newNotifications, { timestamp: post.timestamp, postId: post.postId, type: 'comment', read: false } ];
         }
     }
 
-    return newPostActivities;
+    return newNotifications;
 }
 
-export function getPostActivityKey(postActivity: PostActivityItem) {
-    return `${postActivity.timestamp}|${postActivity.postId}${postActivity.tipTxHash ? `|${postActivity.tipTxHash}` : ''}`;
+export function getNotificationKey(notification: Pick<NotificationItem, 'timestamp' | 'postId' | 'tipTxHash'>) {
+    return `${notification.timestamp}|${notification.postId}${notification.tipTxHash ? `|${notification.tipTxHash}` : ''}`;
 }
 
-export function filterIndexerApiBalanceUpdates(balanceUpdates: any[], methods: string[]) {
+// A contract's balance updates, as the backward indexer scan lists them: only successful calls of methods, sent straight
+// to contract. The contract the app uses refuses calls made through another contract, so its events are only ever in
+// those.
+export function filterIndexerApiBalanceUpdates(balanceUpdates: any[], methods: string[], contract: string) {
     const filtered = balanceUpdates.filter((balanceUpdate: any) =>
         balanceUpdate.type === 'CallContract' &&
-        methods.includes(balanceUpdate.txReceipt.method) &&
+        methods.includes(balanceUpdate.txReceipt?.method) &&
         balanceUpdate.from === balanceUpdate.address &&
-        balanceUpdate.txReceipt.success === true
+        balanceUpdate.to?.toLowerCase() === contract.toLowerCase() &&
+        balanceUpdate.txReceipt?.success === true
     );
-    return filtered.map((balanceUpdate: any) => ({ txHash: balanceUpdate.hash, timestamp: getTimestampFromIndexerApi(balanceUpdate.timestamp) }));
+    return filtered.map((balanceUpdate: any) => ({ txHash: balanceUpdate.hash, timestamp: getTimestampFromIndexerApi(balanceUpdate.timestamp), contract: contract.toLowerCase() }));
 }
 
 export function filterTransactionsByCutoffTimestamp(currentContract: string, transactions: PostFinderTransaction[], contractCutoffs: { contract: string, timestamp: number }[]) {
-    let filteredTransactions;
+    const cutoff = contractCutoffs.find(({ contract }) => contract === currentContract);
 
-    for (let index = 0; index < contractCutoffs.length; index++) {
-        const element = contractCutoffs[index];
-
-        if (currentContract === element.contract) {
-            filteredTransactions = transactions.filter((balanceUpdate: any) => balanceUpdate.timestamp < element.timestamp);
-            break;
-        }
-    }
-
-    if (!filteredTransactions) {
-        return transactions;
-    } else {
-        return filteredTransactions;
-    }
+    return cutoff ? transactions.filter((transaction) => transaction.timestamp < cutoff.timestamp) : transactions;
 }
 
 export function getNextContract(currentContract: string, allContracts: string[]) {
-    let nextContract;
+    const index = allContracts.indexOf(currentContract);
 
-    for (let index = 0; index < allContracts.length; index++) {
-        const contract = allContracts[index];
+    return index >= 0 ? allContracts[index + 1] : undefined;
+}
 
-        if (currentContract === contract) {
-            nextContract = allContracts[index + 1];
-            break;
-        }
-    }
-
-    return nextContract;
+// contracts: newest first; until: when the next one replaced it.
+export function getContractAt(contracts: { address: string, until: number }[], timestamp: number) {
+    return [...contracts].reverse().find(({ until }) => timestamp < until)?.address;
 }
 
 export function getProfilePic(profile: Poster, stateOverride?: string) {
     if (!profile) return;
     const state = stateOverride ?? profile.state;
-    if (profile.picture && state === 'Human') return profile.picture;
+    if (profile.picture && state === 'Human' && !isAddressBanned(profile.address)) return profile.picture;
     return state === 'Human' ? profile.robohash5 : profile.robohash1;
 }
+
+// Whether the picture getProfilePic gives isn't the one it should be: a Human's own picture, or the robohash shown
+// otherwise, failed to load.
+export const isProfilePicUnavailable = (profile: Poster) =>
+    (profile.state === 'Human' && !isAddressBanned(profile.address) && !!profile.pictureUnavailable) || !getProfilePic(profile);

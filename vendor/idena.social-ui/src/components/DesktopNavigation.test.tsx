@@ -45,11 +45,11 @@ describe('DesktopNavigation', () => {
     it('shows unread counts in the embedded navigation', () => {
         const markup = renderToStaticMarkup(
             <MemoryRouter initialEntries={['/']}>
-                <DesktopNavigation messagesReady={true} unreadPostActivities={4} unreadMessages={2} />
+                <DesktopNavigation messagesReady={true} unreadNotifications={4} unreadMessages={2} />
             </MemoryRouter>,
         );
 
-        expect(markup).toContain('aria-label="Post activity (4 unread)"');
+        expect(markup).toContain('aria-label="Notifications (4 unread)"');
         expect(markup).toContain('aria-label="Direct messages (2 unread)"');
     });
 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { extractSenderInfoFromRawTx } from "../logic/utils";
-import { type Poster } from "../logic/asyncUtils";
+import { getPlaceholderPoster, type Poster } from "../logic/asyncUtils";
 
 type ModalSubmitPubkeyComponentProps = {
     modalSubmitPubkeyRef: React.RefObject<{ address: string; }>,
@@ -32,12 +32,9 @@ function ModalSubmitPubkeyComponent(props: ModalSubmitPubkeyComponentProps) {
             return;
         }
 
-        const sender = postersRef.current[modalSubmitPubkeyRef.current.address];
-        if (!sender) {
-            setRawTransactionError('Address details are not loaded.');
-            return;
-        }
-        postersRef.current = { ...postersRef.current, [modalSubmitPubkeyRef.current.address]: { ...sender, pubkey: senderInfo.pubkey } };
+        const { address } = modalSubmitPubkeyRef.current;
+        const sender = postersRef.current[address] ?? getPlaceholderPoster(address);
+        postersRef.current = { ...postersRef.current, [address]: { ...sender, pubkey: senderInfo.pubkey } };
 
         setRawTransactionError('');
         closeModal();
@@ -49,7 +46,7 @@ function ModalSubmitPubkeyComponent(props: ModalSubmitPubkeyComponentProps) {
                 <h2 className="text-xl/6 font-extrabold">Submit Pubkey</h2>
             </div>
             <div className="px-4 pb-4 text-[15px]/5">
-                <p className="text-ink-muted">To manually submit the pubkey for this address <span className="text-ink [word-break:break-all]">{modalSubmitPubkeyRef.current.address}</span>, paste and submit a raw transaction where this address was the sender. Raw transactions can be found at <a className="text-accent hover:underline hover:cursor-pointer" href="https://scan.idena.io" target="_blank" rel="noopener noreferrer">scan.idena.io</a></p>
+                <p className="text-ink-muted">To manually submit the pubkey for this address <span className="text-ink [word-break:break-all]">{modalSubmitPubkeyRef.current.address}</span>, paste and submit a raw transaction where this address was the sender. Raw transactions can be found at <a className="text-link hover:underline hover:cursor-pointer" href="http://scan.idena.io" target="_blank">scan.idena.io</a></p>
                 <textarea
                     id="submit-raw-transaction"
                     rows={4}

@@ -1,19 +1,25 @@
 import { Link, useLocation } from "react-router";
-import { BellIcon, HomeIcon, MessagesIcon, ProfileIcon, SettingsIcon, TopicsIcon } from './icons';
+import { ActivityIcon, BellIcon, HomeIcon, LogInIcon, MessagesIcon, ProfileIcon, SettingsIcon, ShieldIcon, TopicsIcon } from './icons';
 
 type MenuComponentProps = {
+    loggedIn: boolean,
     postersAddress: string,
-    unreadPostActivities: number,
+    unreadNotifications: number,
     unreadMessages: number,
+    showModeration: boolean,
+    newReportGroups: number,
     variant: 'sidebar' | 'bottom',
 };
 
 function MenuComponent(props: MenuComponentProps) {
 
     const {
+        loggedIn,
         postersAddress,
-        unreadPostActivities,
+        unreadNotifications,
         unreadMessages,
+        showModeration,
+        newReportGroups,
         variant,
     } = props;
 
@@ -21,12 +27,20 @@ function MenuComponent(props: MenuComponentProps) {
 
     const profilePath = `/profile/${postersAddress.toLowerCase()}`;
 
-    const menuItems = [
+    const menuItems = !loggedIn ? [
         { to: '/', label: 'Home', Icon: HomeIcon, active: pathname === '/' },
+        { to: '/activity', label: 'Activity', Icon: ActivityIcon, active: pathname === '/activity' },
+        { to: '/topics', label: 'Topics', Icon: TopicsIcon, active: pathname === '/topics' || pathname.startsWith('/topics/') },
+        { to: '/settings', label: 'Settings', Icon: SettingsIcon, active: pathname === '/settings' },
+        { to: '/login', label: 'Log in', Icon: LogInIcon, active: pathname === '/login' },
+    ] : [
+        { to: '/', label: 'Home', Icon: HomeIcon, active: pathname === '/' },
+        { to: '/activity', label: 'Activity', Icon: ActivityIcon, active: pathname === '/activity' },
         { to: '/topics', label: 'Topics', Icon: TopicsIcon, active: pathname === '/topics' || pathname.startsWith('/topics/') },
         { to: profilePath, label: 'Profile', Icon: ProfileIcon, active: !!postersAddress && pathname.toLowerCase().startsWith(profilePath.toLowerCase()) },
         { to: '/messages', label: 'Messages', Icon: MessagesIcon, active: pathname === '/messages' || pathname.startsWith('/conversation/'), badgeCount: unreadMessages },
-        { to: '/postactivity', label: 'Post Activity', Icon: BellIcon, active: pathname === '/postactivity', badgeCount: unreadPostActivities },
+        { to: '/notifications', label: 'Notifications', Icon: BellIcon, active: pathname === '/notifications', badgeCount: unreadNotifications },
+        ...(showModeration ? [{ to: '/moderation', label: 'Moderation', Icon: ShieldIcon, active: pathname === '/moderation' || pathname.startsWith('/moderation/'), badgeCount: newReportGroups }] : []),
         { to: '/settings', label: 'Settings', Icon: SettingsIcon, active: pathname === '/settings' },
     ];
 
@@ -60,8 +74,8 @@ function MenuComponent(props: MenuComponentProps) {
     return (
         <nav className="-mx-2 flex flex-col xl:-mx-3" aria-label="Primary">
             {menuItems.map(({ to, label, Icon, active, badgeCount = 0 }) => (
-                <Link key={label} to={to} aria-label={getAriaLabel(label, badgeCount)} title={label} aria-current={active ? 'page' : undefined} onClick={scrollToTop} className="flex justify-center px-2 py-1 hover:bg-ink/10 xl:justify-start xl:px-3">
-                    <span className="inline-flex items-center gap-5 p-3">
+                <Link key={label} to={to} aria-label={getAriaLabel(label, badgeCount)} title={label} aria-current={active ? 'page' : undefined} onClick={scrollToTop} className="flex justify-center px-2 py-1 hover:bg-ink/10 short:py-0 xl:justify-start xl:px-3">
+                    <span className="inline-flex items-center gap-5 p-3 short:p-2">
                         <span className="relative flex-none">
                             <Icon className="size-[26px]" filled={active} />
                             {renderBadge(badgeCount)}

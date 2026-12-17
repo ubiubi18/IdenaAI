@@ -1,78 +1,28 @@
-import { type Post, type Poster, type PostTips } from './logic/asyncUtils';
-import { useLocation, useOutletContext } from 'react-router';
-import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaAttachment, type ProfileActivity } from './App.exports';
+import { useLocation, useParams } from 'react-router';
+import { useAppContext } from './AppContext';
+import { defaultProfileActivity } from './App.exports';
 import PostComponent from './components/PostComponent';
 import { getSpotlightPostDetails } from './logic/utils';
 import { useInfiniteScroll } from './logic/useInfiniteScroll';
-
-type ProfileRepliesProps = {
-    postsRef: React.RefObject<Record<string, Post>>,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    discussPrefix: string,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    copyPostTxHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submitPostHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined, storeTextIpfs?: boolean | undefined, storeMediaIpfs?: boolean | undefined) => Promise<void>,
-    submitLikeHandler: (emoji: string, location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submittingPost: string,
-    submittingLike: string,
-    submittingTip: string,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Post[]) => void,
-    handleOpenTipsModal: (e: MouseEventLocal, likePosts: string[]) => void,
-    handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryPostMediaHandler: (id: string) => Promise<boolean>,
-    postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    makePostsWith: string,
-    activeContractAddress: string,
-    profileActivity: ProfileActivity,
-};
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from './logic/postDisplay';
 
 function ProfileReplies() {
 
+    const address = useParams().address!;
+
     const {
         postsRef,
-        postersRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
-        discussPrefix,
-        SET_NEW_POSTS_ADDED_DELAY,
-        inputPostDisabled,
-        submitting,
-        copyPostTxHandler,
-        submitPostHandler,
-        submitLikeHandler,
-        submittingPost,
-        submittingLike,
-        submittingTip,
-        browserStateHistoryRef,
-        setBrowserStateHistorySettings,
-        handleOpenLikesModal,
-        handleOpenTipsModal,
-        handleOpenSendTipModal,
-        handleOpenAddMediaModal,
-        handleOpenRpcMakePostModal,
-        handleExpandImageModal,
-        retryPostMediaHandler,
-        postTipsRef,
-        postMediaAttachmentsRef,
-        makePostsWith,
-        activeContractAddress,
-        profileActivity,
-    } = useOutletContext() as ProfileRepliesProps;
+        profileActivityRef,
+    } = useAppContext();
+
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
 
     const { key: locationKey } = useLocation();
 
     const { visibleItems: visibleReplyPostIds, hasMore, sentinelRef } = useInfiniteScroll(
-        profileActivity.replies,
+        (profileActivityRef.current[address] ?? defaultProfileActivity).replies.filter((replyPostId) => isSpotlightShown(resolveDisplay, postsRef.current[replyPostId], postsRef)),
         locationKey,
     );
 
@@ -96,33 +46,6 @@ function ProfileReplies() {
                     <PostComponent
                         uniqueKey={postItemKey}
                         postId={parentPost.postId}
-                        postsRef={postsRef}
-                        postersRef={postersRef}
-                        replyPostsTreeRef={replyPostsTreeRef}
-                        deOrphanedReplyPostsTreeRef={deOrphanedReplyPostsTreeRef}
-                        discussPrefix={discussPrefix}
-                        SET_NEW_POSTS_ADDED_DELAY={SET_NEW_POSTS_ADDED_DELAY}
-                        inputPostDisabled={inputPostDisabled}
-                        submitting={submitting}
-                        copyPostTxHandler={copyPostTxHandler}
-                        submitPostHandler={submitPostHandler}
-                        submitLikeHandler={submitLikeHandler}
-                        submittingPost={submittingPost}
-                        submittingLike={submittingLike}
-                        submittingTip={submittingTip}
-                        browserStateHistoryRef={browserStateHistoryRef}
-                        setBrowserStateHistorySettings={setBrowserStateHistorySettings}
-                        handleOpenLikesModal={handleOpenLikesModal}
-                        handleOpenTipsModal={handleOpenTipsModal}
-                        handleOpenSendTipModal={handleOpenSendTipModal}
-                        handleOpenAddMediaModal={handleOpenAddMediaModal}
-                        handleOpenRpcMakePostModal={handleOpenRpcMakePostModal}
-                        handleExpandImageModal={handleExpandImageModal}
-                        retryPostMediaHandler={retryPostMediaHandler}
-                        postTipsRef={postTipsRef}
-                        postMediaAttachmentsRef={postMediaAttachmentsRef}
-                        makePostsWith={makePostsWith}
-                        activeContractAddress={activeContractAddress}
                         spotlightReplyPostId={replyPostId}
                     />
                 </li>;

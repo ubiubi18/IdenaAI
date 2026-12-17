@@ -6,8 +6,19 @@ const SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES = 256 * 1024
 const SOCIAL_CRYPTO_MAX_CIPHERTEXT_BYTES =
   SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES + 256
 const SOCIAL_CRYPTO_MAX_CIPHERTEXTS = 16
-const SOCIAL_CONTRACT_METHODS = new Set(['makePost', 'sendMessage', 'sendTip'])
+const SOCIAL_MAX_MEDIA_BYTES = 900_000
+const SOCIAL_CONTRACT_METHODS = new Set([
+  'makePost',
+  'sendMessage',
+  'sendPublicMessage',
+  'sendTip',
+  'deletePost',
+  'like',
+  'unlike',
+])
 const SOCIAL_PROFILE_METHODS = new Set(['claimName', 'dropName', 'setProfile'])
+export const SOCIAL_MODERATION_CONTRACT_ADDRESS =
+  '0x8a44ba305c09375f6a1f553920e49dae4875a5e5'
 const SOCIAL_PROFILE_ADDRESS_MAPS = new Set([
   'a:',
   'b:',
@@ -18,20 +29,21 @@ const SOCIAL_PROFILE_ADDRESS_MAPS = new Set([
 ])
 const SOCIAL_PROFILE_NAME_MAPS = new Set(['n:', 'x:'])
 const SOCIAL_IDNA_SCALE = 10n ** 18n
-const SOCIAL_BASE_CALL_AMOUNT = 10n ** 13n
-const SOCIAL_MESSAGE_CALL_AMOUNT = 2n * SOCIAL_BASE_CALL_AMOUNT
 const SOCIAL_MAX_TIP_AMOUNT = 1000n * SOCIAL_IDNA_SCALE
 const SOCIAL_MAX_FEE = 10n * SOCIAL_IDNA_SCALE
 const SOCIAL_MESSAGE_MAX_FEE = 20n * SOCIAL_IDNA_SCALE
+const SOCIAL_MODERATION_REPORT_MAX_FEE = 5n * SOCIAL_IDNA_SCALE
+const SOCIAL_MODERATION_ACTION_MAX_FEE = 20n * SOCIAL_IDNA_SCALE
+const SOCIAL_MODERATION_BATCH_MAX_FEE = 40n * SOCIAL_IDNA_SCALE
 
 export const SOCIAL_CONTRACT_ADDRESS =
-  '0x840e092e31e9656fF15E541505039ed77585338E'
+  '0x4f6b6EcC66d23Ae91ff8074A56E840E9623e5CE6'
 export const SOCIAL_PROFILE_CONTRACT_ADDRESS =
   '0xd558483330925f169bbe692d8ea15b2faa83c17f'
 export const SOCIAL_OFFICIAL_INDEXER_URL = 'https://api.idena.io'
 export const SOCIAL_EMBED_DOCUMENT_PATH = 'idena-social://app/index.html#/'
 export const SOCIAL_EMBED_ORIGIN = 'idena-social://app'
-export const SOCIAL_MESSAGE_CRYPTO_VERSION = 'host-v1'
+export const SOCIAL_MESSAGE_CRYPTO_VERSION = 'host-v7'
 export const SOCIAL_DIRECT_V4_CONTRACT =
   '3730be2217b0de1fdfe73098d37f3174dd9748cb'
 export const SOCIAL_MAX_IMAGE_BYTES = 1024 * 1024
@@ -48,6 +60,7 @@ export const SOCIAL_IMAGE_FORMATS = [
 const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'bcn_block',
   'bcn_blockAt',
+  'bcn_estimateTx',
   'bcn_feePerGas',
   'bcn_getRawTx',
   'bcn_lastBlock',
@@ -58,12 +71,14 @@ const SOCIAL_ALLOWED_RPC_METHODS = new Set([
   'contract_call',
   'contract_estimateCall',
   'contract_readMap',
+  'contract_iterateMap',
   'dna_epoch',
   'dna_getBalance',
   'dna_getCoinbaseAddr',
   'dna_identity',
   'dna_storeToIpfs',
   'ipfs_add',
+  'ipfs_cid',
   'ipfs_get',
   'ipfs_getProfilePicture',
 ])
@@ -76,6 +91,13 @@ function hasOnlyKeys(value, allowedKeys) {
   return Object.keys(value).every((key) => allowedKeys.has(key))
 }
 
+function hasExactKeys(value, keys) {
+  return (
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  )
+}
+
 function isFiniteNonNegativeInteger(value) {
   return Number.isInteger(value) && value >= 0
 }
@@ -84,6 +106,60 @@ function isShortString(value, maxLength = 512) {
   return (
     typeof value === 'string' && value.length > 0 && value.length <= maxLength
   )
+}
+
+function isBoundedHexBytes(value, maxBytes) {
+  return (
+    typeof value === 'string' &&
+    /^0x(?:[0-9a-fA-F]{2})+$/u.test(value) &&
+    (value.length - 2) / 2 <= maxBytes
+  )
+}
+
+function validateSocialStoreEstimateRequest(params) {
+  if (
+    params.length !== 1 ||
+    !isPlainObject(params[0]) ||
+    !hasExactKeys(params[0], ['type', 'from', 'payload']) ||
+    params[0].type !== 21 ||
+    !isIdenaAddress(params[0].from) ||
+    !isBoundedHexBytes(params[0].payload, 127)
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  const bytes = params[0].payload
+    .slice(2)
+    .match(/.{2}/gu)
+    .map((part) => Number.parseInt(part, 16))
+  if (
+    bytes[0] !== 0x0a ||
+    bytes[1] !== 36 ||
+    bytes.length < 40 ||
+    bytes[2] !== 0x01 ||
+    ![0x55, 0x70].includes(bytes[3]) ||
+    bytes[4] !== 0x12 ||
+    bytes[5] !== 0x20 ||
+    bytes[38] !== 0x10
+  ) {
+    return 'invalid_rpc_params'
+  }
+
+  let size = 0
+  let shift = 0
+  for (let index = 39; index < bytes.length && shift <= 14; index += 1) {
+    const byte = bytes[index]
+    size += (byte % 128) * 2 ** shift
+    if (byte < 128) {
+      return index === bytes.length - 1 &&
+        size >= 1 &&
+        size <= SOCIAL_MAX_MEDIA_BYTES
+        ? null
+        : 'invalid_rpc_params'
+    }
+    shift += 7
+  }
+  return 'invalid_rpc_params'
 }
 
 function isIdenaAddress(value) {
@@ -155,9 +231,14 @@ function estimatePayloadBytes(value) {
 }
 
 function utf8ByteLength(value) {
-  return typeof TextEncoder !== 'undefined'
-    ? new TextEncoder().encode(value).length
-    : value.length * 3
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).length
+  }
+  try {
+    return encodeURIComponent(value).replace(/%[0-9a-f]{2}/giu, 'x').length
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
 }
 
 function decimalToAtoms(value) {
@@ -193,6 +274,73 @@ function validateSocialProfileReadMap(params) {
     (SOCIAL_PROFILE_NAME_MAPS.has(params[1]) && /^[a-z0-9_]{3,20}$/u.test(key))
     ? null
     : 'invalid_rpc_params'
+}
+
+function validateSocialModerationReadMap(params) {
+  if (
+    params.length !== 4 ||
+    params[0] !== SOCIAL_MODERATION_CONTRACT_ADDRESS ||
+    typeof params[2] !== 'string' ||
+    !/^0x[0-9a-f]+$/u.test(params[2])
+  )
+    return 'invalid_rpc_params'
+
+  const map = params[1]
+  const expectedFormat = map === 'b:' || map === 't:' ? 'string' : 'hex'
+  if (
+    !['b:', 't:', 'm:', 'v:', 's:'].includes(map) ||
+    params[3] !== expectedFormat
+  ) {
+    return 'invalid_rpc_params'
+  }
+  const keyLength = map === 't:' ? 64 : 40
+  if (params[2].length !== 2 + (keyLength + 2) * 2) return 'invalid_rpc_params'
+  const bytes = params[2]
+    .slice(2)
+    .match(/.{2}/gu)
+    .map((part) => Number.parseInt(part, 16))
+  const key = String.fromCharCode(...bytes)
+  const keyPattern = map === 't:' ? /^0x[0-9a-f]{64}$/u : /^0x[0-9a-f]{40}$/u
+  return keyPattern.test(key) &&
+    `0x${Array.from(key, (char) =>
+      char.charCodeAt(0).toString(16).padStart(2, '0')
+    ).join('')}` === params[2]
+    ? null
+    : 'invalid_rpc_params'
+}
+
+function validateSocialModerationIterateMap(params) {
+  if (
+    !Array.isArray(params) ||
+    params.length !== 6 ||
+    params[0] !== SOCIAL_MODERATION_CONTRACT_ADDRESS ||
+    !['b:', 't:', 'm:', 'h:', 'r:'].includes(params[1]) ||
+    params[3] !== 'string' ||
+    params[4] !== (['b:', 't:'].includes(params[1]) ? 'string' : 'hex') ||
+    !Number.isInteger(params[5]) ||
+    params[5] < 1 ||
+    params[5] > (['h:', 'r:'].includes(params[1]) ? 20 : 100)
+  )
+    return 'invalid_rpc_params'
+  if (params[2] === null) return null
+  if (
+    typeof params[2] !== 'string' ||
+    !/^0x(?:[0-9a-f]{2})+$/u.test(params[2]) ||
+    params[2].length > 138
+  )
+    return 'invalid_rpc_params'
+  const key = params[2]
+    .slice(2)
+    .match(/../gu)
+    .map((byte) => String.fromCharCode(parseInt(byte, 16)))
+    .join('')
+  const suffix = key.slice(2)
+  const valid = ['h:', 'r:'].includes(params[1])
+    ? /^\d{12}$/u.test(suffix)
+    : (params[1] === 't:' ? /^0x[0-9a-f]{64}$/u : /^0x[0-9a-f]{40}$/u).test(
+        suffix
+      )
+  return key.startsWith(params[1]) && valid ? null : 'invalid_rpc_params'
 }
 
 function validateSocialProfileCall(call) {
@@ -271,57 +419,184 @@ function validateSocialProfileCall(call) {
     : 'invalid_social_contract_call'
 }
 
+function validateSocialModerationCall(call) {
+  if (
+    !isPlainObject(call) ||
+    !hasExactKeys(call, [
+      'from',
+      'contract',
+      'method',
+      'amount',
+      'args',
+      'maxFee',
+    ]) ||
+    !isIdenaAddress(call.from) ||
+    call.contract !== SOCIAL_MODERATION_CONTRACT_ADDRESS ||
+    decimalToAtoms(call.amount) !== 0n ||
+    !Array.isArray(call.args) ||
+    call.args.length !== 1 ||
+    !isPlainObject(call.args[0]) ||
+    !hasExactKeys(call.args[0], ['format', 'index', 'value']) ||
+    call.args[0].format !== 'string' ||
+    call.args[0].index !== 0 ||
+    !isShortString(call.args[0].value, 16 * 1024) ||
+    utf8ByteLength(call.args[0].value) > 16 * 1024
+  )
+    return 'invalid_social_contract_call'
+
+  const maxFee = decimalToAtoms(call.maxFee)
+  let feeLimit = SOCIAL_MODERATION_ACTION_MAX_FEE
+  if (call.method === 'banTransactions') {
+    feeLimit = SOCIAL_MODERATION_BATCH_MAX_FEE
+  } else if (call.method === 'report' || call.method === 'reportTransaction') {
+    feeLimit = SOCIAL_MODERATION_REPORT_MAX_FEE
+  }
+  if (maxFee === null || maxFee <= 0n || maxFee > feeLimit)
+    return 'invalid_social_contract_call'
+
+  let argument
+  try {
+    argument = JSON.parse(call.args[0].value)
+  } catch {
+    return 'invalid_social_contract_call'
+  }
+  if (!isPlainObject(argument)) return 'invalid_social_contract_call'
+
+  const address = (value) =>
+    typeof value === 'string' && /^0x[0-9a-f]{40}$/u.test(value)
+  const hash = (value) =>
+    typeof value === 'string' && /^0x[0-9a-f]{64}$/u.test(value)
+  const reason = () =>
+    typeof argument.reason === 'string' &&
+    utf8ByteLength(argument.reason) <= 280
+  const standardGas = () => argument._gasLimit === 2_500_000
+  const targetAndReason = (target, validator) =>
+    validator(argument[target]) && reason()
+
+  switch (call.method) {
+    case 'ban':
+      return hasExactKeys(argument, [
+        'address',
+        'epochs',
+        'reason',
+        '_gasLimit',
+      ]) &&
+        targetAndReason('address', address) &&
+        Number.isInteger(argument.epochs) &&
+        argument.epochs >= 0 &&
+        argument.epochs <= 65_535 &&
+        standardGas()
+        ? null
+        : 'invalid_social_contract_call'
+    case 'unban':
+      return hasExactKeys(argument, ['address', 'reason', '_gasLimit']) &&
+        targetAndReason('address', address) &&
+        standardGas()
+        ? null
+        : 'invalid_social_contract_call'
+    case 'banTransaction':
+    case 'unbanTransaction':
+      return hasExactKeys(argument, ['hash', 'reason', '_gasLimit']) &&
+        targetAndReason('hash', hash) &&
+        standardGas()
+        ? null
+        : 'invalid_social_contract_call'
+    case 'banTransactions': {
+      if (
+        !Array.isArray(argument.hashes) ||
+        argument.hashes.length < 1 ||
+        argument.hashes.length > 10 ||
+        !argument.hashes.every(hash) ||
+        new Set(argument.hashes).size !== argument.hashes.length ||
+        !reason()
+      ) {
+        return 'invalid_social_contract_call'
+      }
+      const stakerGas =
+        2_500_000 +
+        argument.hashes.length *
+          (600_000 + 3_500 * utf8ByteLength(argument.reason))
+      return hasExactKeys(argument, ['hashes', 'reason']) ||
+        (hasExactKeys(argument, ['hashes', 'reason', '_gasLimit']) &&
+          argument._gasLimit === stakerGas)
+        ? null
+        : 'invalid_social_contract_call'
+    }
+    case 'report':
+    case 'reportTransaction': {
+      const target = call.method === 'report' ? 'address' : 'hash'
+      return hasExactKeys(argument, [target, 'reason']) &&
+        targetAndReason(target, target === 'address' ? address : hash) &&
+        argument.reason.trim().length > 0
+        ? null
+        : 'invalid_social_contract_call'
+    }
+    case 'vouch':
+    case 'revokeVouches':
+      return hasExactKeys(argument, ['address', '_gasLimit']) &&
+        address(argument.address) &&
+        Number.isInteger(argument._gasLimit) &&
+        argument._gasLimit >= 2_500_000 &&
+        argument._gasLimit <= 2_800_000 &&
+        (argument._gasLimit - 2_500_000) % 60_000 === 0
+        ? null
+        : 'invalid_social_contract_call'
+    case 'withdrawVouch':
+      return hasExactKeys(argument, ['address']) && address(argument.address)
+        ? null
+        : 'invalid_social_contract_call'
+    default:
+      return 'invalid_social_contract_call'
+  }
+}
+
+// The main-process policy also validates method-specific contents before signing.
 function validateSocialContractCall(call) {
   if (
     !isPlainObject(call) ||
+    !hasOnlyKeys(
+      call,
+      new Set(['from', 'contract', 'method', 'amount', 'args', 'maxFee'])
+    ) ||
     !isIdenaAddress(call.from) ||
     String(call.contract || '').toLowerCase() !==
       SOCIAL_CONTRACT_ADDRESS.toLowerCase() ||
     !SOCIAL_CONTRACT_METHODS.has(call.method) ||
-    !Array.isArray(call.args) ||
-    call.args.length !== 1 ||
-    !isPlainObject(call.args[0]) ||
-    call.args[0].format !== 'string' ||
-    call.args[0].index !== 0 ||
-    !isShortString(call.args[0].value, 1024 * 1024)
-  ) {
+    !Array.isArray(call.args)
+  )
     return 'invalid_social_contract_call'
-  }
-
+  const isMessage = ['sendMessage', 'sendPublicMessage'].includes(call.method)
+  const isLike = ['like', 'unlike'].includes(call.method)
+  if (
+    call.args.length !== (isMessage ? 2 : 1) ||
+    !call.args.every(
+      (arg, index) =>
+        isPlainObject(arg) &&
+        hasExactKeys(arg, ['format', 'index', 'value']) &&
+        arg.index === index &&
+        arg.format === (isLike || index === 1 ? 'hex' : 'string') &&
+        isShortString(arg.value, 2 * 1024 * 1024 + 2)
+    )
+  )
+    return 'invalid_social_contract_call'
+  if (
+    (isLike && !/^0x[0-9a-fA-F]{16}$/u.test(call.args[0].value)) ||
+    (isMessage && !isBoundedHexBytes(call.args[1].value, 1024 * 1024))
+  )
+    return 'invalid_social_contract_call'
   const amount = decimalToAtoms(call.amount)
   const maxFee = decimalToAtoms(call.maxFee)
-  if (amount === null || maxFee === null) {
+  if (
+    amount === null ||
+    maxFee === null ||
+    maxFee > (isMessage ? SOCIAL_MESSAGE_MAX_FEE : SOCIAL_MAX_FEE)
+  )
     return 'invalid_social_contract_call'
-  }
-
-  let maxFeeLimit = SOCIAL_MAX_FEE
-  if (call.method === 'sendMessage') {
-    let argument
-    try {
-      argument = JSON.parse(call.args[0].value)
-    } catch {
-      return 'invalid_social_contract_call'
-    }
-    const ciphertextCount = Array.isArray(argument?.message)
-      ? argument.message.length
-      : 0
-    if (ciphertextCount < 2 || ciphertextCount > 16) {
-      return 'invalid_social_contract_call'
-    }
-    maxFeeLimit = SOCIAL_MESSAGE_MAX_FEE
-  }
-  if (maxFee > maxFeeLimit) return 'invalid_social_contract_call'
-
-  if (call.method === 'sendTip') {
-    return amount > 0n && amount <= SOCIAL_MAX_TIP_AMOUNT
-      ? null
-      : 'invalid_social_contract_call'
-  }
-
-  return amount ===
-    (call.method === 'sendMessage'
-      ? SOCIAL_MESSAGE_CALL_AMOUNT
-      : SOCIAL_BASE_CALL_AMOUNT)
+  return (
+    call.method === 'sendTip'
+      ? amount > 0n && amount <= SOCIAL_MAX_TIP_AMOUNT
+      : amount === 0n
+  )
     ? null
     : 'invalid_social_contract_call'
 }
@@ -408,6 +683,15 @@ export function validateSocialRpcRequest(requestId, method, params) {
         ? null
         : 'invalid_rpc_params'
 
+    case 'ipfs_cid':
+      return params.length === 1 &&
+        isBoundedHexBytes(params[0], SOCIAL_MAX_MEDIA_BYTES)
+        ? null
+        : 'invalid_rpc_params'
+
+    case 'bcn_estimateTx':
+      return validateSocialStoreEstimateRequest(params)
+
     case 'dna_storeToIpfs':
       return params.length === 1 &&
         isPlainObject(params[0]) &&
@@ -422,20 +706,38 @@ export function validateSocialRpcRequest(requestId, method, params) {
         ? null
         : 'invalid_rpc_params'
 
+    case 'contract_iterateMap':
+      return validateSocialModerationIterateMap(params)
+
     case 'contract_readMap':
-      return validateSocialProfileReadMap(params)
+      return params[0] === SOCIAL_MODERATION_CONTRACT_ADDRESS
+        ? validateSocialModerationReadMap(params)
+        : validateSocialProfileReadMap(params)
 
     case 'contract_call':
       if (params.length !== 1) return 'invalid_rpc_params'
-      return params[0]?.contract === SOCIAL_PROFILE_CONTRACT_ADDRESS
-        ? validateSocialProfileCall(params[0])
-        : validateSocialContractCall(params[0])
+      if (params[0]?.contract === SOCIAL_PROFILE_CONTRACT_ADDRESS) {
+        return validateSocialProfileCall(params[0])
+      }
+      if (params[0]?.contract === SOCIAL_MODERATION_CONTRACT_ADDRESS) {
+        return validateSocialModerationCall(params[0])
+      }
+      return validateSocialContractCall(params[0])
 
     case 'contract_estimateCall':
       if (params.length !== 1) return 'invalid_rpc_params'
-      return params[0]?.method === 'sendMessage'
-        ? validateSocialContractCall(params[0])
-        : 'invalid_social_contract_call'
+      if (
+        !isPlainObject(params[0]) ||
+        !hasOnlyKeys(
+          params[0],
+          new Set(['from', 'contract', 'method', 'amount', 'args', 'maxFee'])
+        )
+      )
+        return 'invalid_social_contract_call'
+      return validateSocialContractCall({
+        ...params[0],
+        maxFee: params[0].maxFee === undefined ? '0.1' : params[0].maxFee,
+      })
 
     default:
       return 'unsupported_rpc_method'
@@ -463,6 +765,21 @@ export function validateSocialCryptoRequest(requestId, payload) {
       payload.plaintext.length > 0 &&
       estimatePayloadBytes(payload.plaintext) <=
         SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES
+      ? null
+      : 'invalid_crypto_request'
+  }
+
+  if (payload.operation === 'decrypt-message-v7') {
+    return hasExactKeys(payload, [
+      'operation',
+      'address',
+      'sender',
+      'contentHex',
+      'txHash',
+    ]) &&
+      isTxHash(payload.txHash) &&
+      isIdenaAddress(payload.sender) &&
+      isBoundedHexBytes(payload.contentHex, 1024 * 1024)
       ? null
       : 'invalid_crypto_request'
   }

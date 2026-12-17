@@ -1,146 +1,128 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import Modal from 'react-modal';
-import { sendPendingMessage, stageMessageFile, type PreparedMessage } from './logic/pendingMessages';
-import { hexToUint8Array } from 'idena-sdk-js-lite';
-import { keccak256, sha3_256 } from 'js-sha3';
-import { encrypt } from 'eciesjs';
-import { type Message, type Post, type Poster, type PostTips, type Tip, type RpcPostCostEstimate, breakingChanges, copyMessageTx, copyPostTx, deOrphanReplyPosts, estimateRpcPostCost, getBlockAtWithIdenaIndexerApi, getLastBlockWithIdenaIndexerApi, getNewPostLatestActivity, getNewPost, getPastTxsWithIdenaIndexerApi, getPubKeyWithIdenaIndexerApi, getPubKeyWithRpc, getRpcClient, getblockTxsWithIdenaIndexerApi, hasRetryableMediaError, processMessage, processTip, resolveNewTextForPosts, resolveNewMediaForPosts, resolveNewTextForMessages, resolveNewMediaForMessages, saveReplyPostId, storeFileToIpfs, submitMessage, submitPost, submitSendTip, supportedImageTypes, getTxEventsWithIdenaIndexerApi, getMedia, getMessage, getPosterPromise, getTxWithIdenaIndexerApi, type RpcClient } from './logic/asyncUtils';
-import { decryptAESGCM, encryptAESGCM, extractPubKeyAddressFromPrivateKey, filterIndexerApiBalanceUpdates, filterTransactionsByCutoffTimestamp, getNextContract, getPostActivities, getPostActivityKey, getTextAndMediaForPost, getTimestampFromIndexerApi, isObjectEmpty, isValidLowerCaseAddress, str2bytes } from './logic/utils';
-import { createDesktopMessageCryptoClient, createDesktopRpcClient, installDesktopBootstrapListener, isEmbeddedDesktopFrame, readDesktopBootstrap, type DesktopBootstrap } from './logic/desktopBootstrap';
+import { IdenaApprovedAds, type ApprovedAd } from 'idena-approved-ads';
+import { type Post, type Poster, type Tip, saveReplyPostId, deOrphanReplyPosts, submitPost, submitSendTip, prepareMediaAttachment, storeFileToIpfs, getPastTxsWithIdenaIndexerApi, getRpcClient, type RpcClient, getNewPostLatestActivity, getblockTxsWithIdenaIndexerApi, getBlockAtWithIdenaIndexerApi, getLastBlockWithIdenaIndexerApi, submitMessage, resolveNewTextForPosts, resolveNewMediaForPosts, type Message, getPubkeyWithIdenaIndexerApi, getPubkeyWithRpc, buildMessageContent, type PostTips, getTxEventsWithIdenaIndexerApi, getMedia, getMessage, getPosterPromise, resolveNewTextForMessages, resolveNewMediaForMessages, getTxWithIdenaIndexerApi, hasRetryableMediaError, hasRetryablePostMediaError, IndexerRateLimitedError, getErrorLoadingMediaFile, getPostMedia, type MessagePromise, type MediaPromise, type MediaItem, type PostMediaPromise, postNeedsContent, isPostTextOnIpfs, isPostMediaOnIpfs, submitLike, submitDeletePost, getPayloadWithRpc, getPayloadWithIndexerApiOrRpc } from './logic/asyncUtils';
+import { allContractMethods, CONTRACT_ADDRESS, CONTRACT_FIRST_BLOCK, CONTRACT_FROM, contractMethods, findEvent, isLaterLikeAction, lowerAddress, payloadMethods, readId, readIndexerEvents, readRpcEvents, type DeleteMarker, type LikeAction } from './logic/contract';
+import { deletesStore, getDeletedPost, getDeleteKey, getLikeNotification, getLikeNotificationKey, getLikePost, getModerationPreview, getNewPost, likesStore, processDelete, processLike, processMessage, processTip, withPostContent } from './logic/contractScan';
+import * as preV7 from './logic/preV7';
+import type { MessageBody, MessageKind, MessageReader } from './logic/messageFormat';
+import { hexToUint8Array, toHexString } from 'idena-sdk-js-lite';
+import { keccak256 } from 'js-sha3';
+import { encryptAESGCM, extractPubkeyAddressFromPrivateKey, filterIndexerApiBalanceUpdates, filterTransactionsByCutoffTimestamp, getContractAt, getDisplayAddress, getNextContract, getNotifications, getNotificationKey, getInlineMediaBytes, getTextAndMediaForPost, getTimestampFromIndexerApi, isObjectEmpty, isProfilePicUnavailable, str2bytes } from './logic/utils';
+import IdenaAdPng from './assets/idena_ad.png';
+import IdenaAdThumbPng from './assets/idena_ad_thumb.png';
+import IdenaLogo from './assets/idena_logo.png';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router';
-import { defaultProfileActivity, type BrowserStateHistorySettings, type Conversation, type EventTransaction, type MouseEventLocal, type PostActivityItem, type PostFinderTransaction, type PostMediaAttachment, type ProfileActivity, type TransactionCached } from './App.exports';
+import { defaultProfileActivity, defaultSettings, discussPrefix, messagePrefix, termsOfServiceUrl, zeroAddress, type ModerationRequest, type BrowserStateHistorySettings, type Conversation, type EventTransaction, type MouseEventLocal, type PostFinderTransaction, type NotificationItem, type PostMediaAttachment, type ProfileActivity, type TransactionCached } from './App.exports';
+import { AppContext, type AppContextValue } from './AppContext';
 import ModalLikesTipsComponent from './components/ModalLikesTipsComponent';
 import ModalSendTipComponent from './components/ModalSendTipComponent';
 import ModalAddMediaComponent from './components/ModalAddMediaComponent';
 import ModalRpcMakePostComponent from './components/ModalRpcMakePostComponent';
 import ModalExpandImageComponent from './components/ModalExpandImageComponent';
 import MenuComponent from './components/MenuComponent';
-import { CloseIcon } from './components/icons';
-import { getSocialContractById, normalizeSocialChannelIdForContract, normalizeSocialPostIdForContract, SOCIAL_CONTRACTS, SOCIAL_CONTRACT_CURRENT, type SocialContractId } from './logic/socialContracts';
+import AccountComponent from './components/AccountComponent';
 import ModalRpcSendMessageComponent from './components/ModalRpcSendMessageComponent';
-import ModalSubmitPubKeyComponent from './components/ModalSubmitPubKeyComponent';
+import ScanBlocksComponent from './components/ScanBlocksComponent';
+import ModalSubmitPubkeyComponent from './components/ModalSubmitPubkeyComponent';
 import ModalEditProfileComponent from './components/ModalEditProfileComponent';
 import { sendProfileCall, type PreparedProfileCall } from './logic/profileEdit';
+import ScrollToTopButtonComponent from './components/ScrollToTopButtonComponent';
+import { CloseIcon, DocumentIcon } from './components/icons';
+import { getMediaKind, getMediaNoun, MAX_POST_MEDIA_ITEMS } from './logic/media';
+import { estimatePostCost } from './logic/postCost';
+import { cachePost, loadPostsCache } from './logic/postsStore';
+import { loadTipsCache } from './logic/tipsStore';
+import { cacheAnyMessage, loadMessagesCache, publicMessagesStore } from './logic/messagesStore';
+import { loadPostersCache } from './logic/postersStore';
+import { cacheIgnore, isIgnored, loadIgnoresCache, MESSAGE_BEFORE_CONTRACT_V6, type IgnoreItem } from './logic/ignoreStore';
+import { cacheNotification, deleteNotification, loadNotificationsCache } from './logic/notificationsStore';
+import { cacheMessageReadStatus, loadMessageReadStatusCache } from './logic/messageReadStatusStore';
+import { addBlocksCapturedRange, clearBlocksCapturedRange, getBlocksCapturedRange, getBlocksCapturedRangeOverlapping } from './logic/blocksCapturedStore';
+import { getModeratorRole, getPostHiddenStatus, getVouchesGiven, moderationConfig, type ModeratorRole } from './logic/moderation';
+import { sendModerationCall, type PreparedModerationCall } from './logic/moderationActions';
+import ModalModerationComponent from './components/ModalModerationComponent';
+import { applyScannedTransaction, isModerationContractCall, loadModeration, pruneConfirmedTransactions, refreshModerationEpoch, setOwnReporter, syncModeration, syncModerationFromNode, syncModerationReports } from './logic/moderationSync';
+import { countNewReportGroups, notePostTxHash } from './logic/moderationReports';
+import { mergeLatestActivity } from './logic/latestActivity';
+import { getPostActivityKey, getTipActivityKey, mergeActivityFeed } from './logic/activityFeed';
+import { checkFullAccessNode, defaultNodeUrl, endSession, onLogoutElsewhere, readBrowsingNode, readSession, removeStaleSessionData, setLoginNotice, takeLoginNotice, updateSessionAddress, type NodeAccess } from './logic/session';
+import { logOutAndForget } from './logic/accountData';
+import type { TxSigner, UnlockKey } from './logic/signedTx';
+import { getUnlockedKey, unlockExportedKey } from './logic/keyVault';
+import { createDesktopMessageCryptoClient, createDesktopRpcClient, installDesktopBootstrapListener, isEmbeddedDesktopFrame, readDesktopBootstrap, type DesktopBootstrap } from './logic/desktopBootstrap';
 import DesktopNavigation from './components/DesktopNavigation';
 import { getDirectDeliverySendError, parseDirectDelivery } from './logic/directDelivery';
-import ScanBlocksComponent from './components/ScanBlocksComponent';
-import ScrollToTopButtonComponent from './components/ScrollToTopButtonComponent';
-import { loadPostsCache } from './logic/postsStore';
-import { loadTipsCache } from './logic/tipsStore';
-import { loadMessagesCache } from './logic/messagesStore';
-import { loadPostersCache } from './logic/postersStore';
-import { cachePostActivity } from './logic/postActivityStore';
-import { cacheMessageReadStatus } from './logic/messageReadStatusStore';
-import { persistentCacheEnabled } from './logic/contentCachePolicy';
-import { defaultWebAppUrl, normalizeWebAppUrl } from './logic/webAppUrl';
-import { cacheIgnore, loadIgnoresCache, type IgnoreItem } from './logic/ignoreStore';
-import { addBlocksCapturedRange, clearBlocksCapturedRange, getBlocksCapturedRange, getBlocksCapturedRangeOverlapping } from './logic/blocksCapturedStore';
-import { BLOCKS_CAPTURED_RANGE_STORE, getDb, IGNORES_STORE, MESSAGES_STORE, POSTERS_STORE, POSTS_STORE, TIPS_STORE } from './logic/db';
+import { sendPendingMessage, stageMessageFile, type PreparedMessage } from './logic/pendingMessages';
 
-const socialBaseUrl = new URL('./', window.location.href);
-const officialIndexerApiUrl = 'https://api.idena.io';
-
-const initialDesktopBootstrap = readDesktopBootstrap();
-const defaultNodeUrl = 'http://localhost:9119';
-const defaultNodeApiKey = '';
-const initIndexerApiUrl = officialIndexerApiUrl;
-const contractAddressCurrent = SOCIAL_CONTRACT_CURRENT.address;
-const contractAddress5 = getSocialContractById('v11').address;
-const contractAddress4 = getSocialContractById('v10').address;
-const contractAddress3 = getSocialContractById('v9').address;
-const contractAddress2 = getSocialContractById('v5').address;
-const contractAddress1 = getSocialContractById('v1').address;
-const firstBlock = 10135627;
-const makePostMethod = 'makePost';
-const sendTipMethod = 'sendTip';
-const sendMessageMethod = 'sendMessage';
-const allMethods = [makePostMethod, sendTipMethod, sendMessageMethod];
+const initIndexerApiUrl = 'https://api.idena.io';
+// Newest first. until: when the next one replaced it. firstBlock: the block the app started using it at.
+const contracts = [{ address: CONTRACT_ADDRESS, until: Number.POSITIVE_INFINITY, firstBlock: CONTRACT_FIRST_BLOCK }, ...preV7.contracts];
+const firstBlock = contracts[contracts.length - 1].firstBlock;
+const {
+    makePost: makePostMethod,
+    sendTip: sendTipMethod,
+    sendMessage: sendMessageMethod,
+    sendPublicMessage: sendPublicMessageMethod,
+    deletePost: deletePostMethod,
+    like: likeMethod,
+    unlike: unlikeMethod,
+} = contractMethods;
+const messageMethods: string[] = [sendMessageMethod, sendPublicMessageMethod];
+const validatedStates = ['Newbie', 'Verified', 'Human'];
 const thisChannelId = '';
-const discussPrefix = 'discuss:';
-const messagePrefix = 'message:';
-const zeroAddress = '0x0000000000000000000000000000000000000000';
-const callbackUrl = new URL('confirm-tx.html', socialBaseUrl).toString();
-const termsOfServiceUrl = new URL('terms-of-service.html', socialBaseUrl).toString();
-const attributionsUrl = new URL('attributions.html', socialBaseUrl).toString();
+const defaultAd = {
+    title: 'IDENA: Proof-of-Person blockchain',
+    desc: 'Coordination of individuals',
+    url: 'https://idena.io',
+    thumb: IdenaAdThumbPng,
+    media: IdenaAdPng,
+};
 
 const POLLING_INTERVAL = 10000;
 const SCANNING_INTERVAL = 10;
-const SCANNING_INTERVAL_MESSAGES = 1000;
+const ADS_INTERVAL = 10000;
 const SCAN_PAST_POSTS_TTL = 1 * 60;
 const INDEXER_API_ITEMS_LIMIT = 20;
-const SET_NEW_POSTS_ADDED_DELAY = 20;
 const SUBMITTING_POST_INTERVAL = 2000;
-const MAX_POST_MEDIA_BYTES = 1024 * 1024;
-const MAX_POST_MEDIA_BYTES_WEBAPP = 1024 * 5;
-const contentCacheScopeKey = 'idena.social.content-cache-scope.v1';
+const MODERATION_STARTUP_WAIT_MS = 5000;
+// After switching to RPC (or starting with it), moderation is still polled until a sync succeeds this long after: by
+// then the indexer has listed the transactions mined before the block scanner started reading their receipts.
+const MODERATION_RPC_HANDOVER_MS = 2 * 60 * 1000;
+const MAX_POST_MEDIA_BYTES = 900_000;
+// Media stored in the post itself, when logged in with a private key or address: the restricted node can't store files on IPFS.
+const MAX_POST_MEDIA_BYTES_INLINE = 1024 * 5;
+const MAX_PICKED_MEDIA_BYTES = 10_000_000;
 
-const clearContentCaches = async () => {
-    const db = await getDb();
-    if (!db) return false;
-    const stores = [POSTS_STORE, TIPS_STORE, POSTERS_STORE, IGNORES_STORE, MESSAGES_STORE, BLOCKS_CAPTURED_RANGE_STORE] as const;
-    const tx = db.transaction(stores, 'readwrite');
-    await Promise.all(stores.map(store => tx.objectStore(store).clear()));
-    await tx.done;
-    return true;
-};
+const toIndexerApiError = (error: unknown) => error instanceof IndexerRateLimitedError ? 'indexer api rate limited' : 'indexer api unavailable';
 
-const readLocalStorage = (key: string) => {
-    try {
-        return window.localStorage.getItem(key);
-    } catch {
-        return null;
-    }
-};
+const getMediaTooLargeMessage = (file: File) =>
+    `900 KB is the maximum size. This ${getMediaNoun(file.type)} is ${Math.ceil(file.size / 1000)} KB.`;
 
-const writeLocalStorage = (key: string, value: string) => {
-    try {
-        window.localStorage.setItem(key, value);
-    } catch {
-        // The desktop iframe intentionally stays sandboxed. Storage may be
-        // unavailable there; bootstrap state is enough for embedded mode.
-    }
-};
+const initialDesktopBootstrap = readDesktopBootstrap();
+const embeddedDesktop = isEmbeddedDesktopFrame();
 
-const sensitiveBrowserStorageKeys = [
-    'nodeKey',
-    'saveEncryptedKey',
-    'encryptedPrivateKey',
-    'savePassword',
-    'password',
-];
+// Before reading the session: what older versions saved, and keys and nodes left without a session, are removed.
+removeStaleSessionData();
 
-const resettableBrowserStorageKeys = [
-    'nodeUrl',
-    'makePostsWith',
-    'postersAddress',
-    'findPostsWith',
-    'findPastPostsWith',
-    'indexerApiUrl',
-    'webAppUrl',
-    'theme',
-    ...sensitiveBrowserStorageKeys,
-];
+// The session never changes while the app runs: logging in or out reloads it.
+const initSession = readSession();
+const initLoginNotice = takeLoginNotice();
 
-sensitiveBrowserStorageKeys.forEach(key => {
-    try {
-        window.localStorage.removeItem(key);
-        window.sessionStorage.removeItem(key);
-    } catch {
-        // Storage may be unavailable inside the sandboxed desktop frame.
-    }
-});
+// The node you browse with: the default logged out, or the one you chose when you logged in with your private key or address.
+const browsingNode = readBrowsingNode();
 
 const initSettings = {
-    nodeUrl: initialDesktopBootstrap.nodeUrl || readLocalStorage('nodeUrl') || defaultNodeUrl,
-    nodeKey: defaultNodeApiKey,
-    sendingTxs: initialDesktopBootstrap.embeddedMode === 'desktop-onchain' ? 'rpc' : readLocalStorage('makePostsWith') || 'rpc',
-    webAppUrl: initialDesktopBootstrap.embeddedMode === 'desktop-onchain' ? defaultWebAppUrl : normalizeWebAppUrl(readLocalStorage('webAppUrl') || '') || defaultWebAppUrl,
-    postersAddress: readLocalStorage('postersAddress') || zeroAddress,
-    findingPastPosts: initialDesktopBootstrap.findingPastPosts || readLocalStorage('findPostsWith') || readLocalStorage('findPastPostsWith') || 'rpc',
-    indexerApiUrl: initialDesktopBootstrap.indexerApiUrl || readLocalStorage('indexerApiUrl') || initIndexerApiUrl,
-    encryptedPrivateKey: '',
-    password: '',
+    findPostsWith: embeddedDesktop ? 'rpc' : localStorage.getItem('findPostsWith') || defaultSettings.findPostsWith,
+    indexerApiUrl: embeddedDesktop ? initialDesktopBootstrap.indexerApiUrl || defaultSettings.indexerApiUrl : localStorage.getItem('indexerApiUrl') || defaultSettings.indexerApiUrl,
 };
+
+const activeNode = initSession.loginMethod === 'rpc'
+    ? { url: initSession.nodeUrl, key: initSession.nodeKey }
+    : { url: browsingNode.nodeUrl, key: browsingNode.nodeKey };
+
+// Until the login is checked, there's no key to use.
+const lockedKey: UnlockKey = () => Promise.reject(new Error('Not logged in with a key.'));
 
 const DEBUG = false;
 
@@ -151,88 +133,91 @@ if (!DEBUG) {
 }
 
 const modalClassNames = {
-    overlay: 'fixed inset-0 z-50 bg-[rgba(91,112,131,0.4)]',
+    overlay: 'fixed inset-0 z-50 bg-overlay',
     content: 'absolute inset-0 overflow-y-auto overscroll-contain scrollbar-thin bg-canvas outline-none sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-h-[90vh] sm:max-w-[calc(100vw-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl',
+    closeButton: 'sticky top-2 mt-2 ml-2 -mb-11 hover:bg-ink/10',
 };
 
-type FlashNotice = {
-    type: 'error' | 'warning' | 'success';
-    text: string;
+const modalExpandImageClassNames = {
+    overlay: modalClassNames.overlay,
+    content: 'absolute top-1/2 left-1/2 max-h-[90vh] max-w-[90vw] -translate-x-1/2 -translate-y-1/2 outline-none',
+    closeButton: 'absolute top-2 left-2 bg-black/40 text-white hover:bg-black/60',
 };
 
 Modal.setAppElement('#root');
 
 function App() {
+
     const [desktopBootstrap, setDesktopBootstrap] = useState<DesktopBootstrap>(initialDesktopBootstrap);
-    const [desktopBootstrapReady, setDesktopBootstrapReady] = useState<boolean>(
-        !isEmbeddedDesktopFrame() || Object.keys(initialDesktopBootstrap).length > 0,
-    );
-    const isDesktopOnchainMode = desktopBootstrap.embeddedMode === 'desktop-onchain';
-    const hostMessageCryptoEnabled = isDesktopOnchainMode && desktopBootstrap.messageCrypto === 'host-v1';
+    const [desktopBootstrapReady, setDesktopBootstrapReady] = useState(!embeddedDesktop);
+    const isDesktopOnchainMode = embeddedDesktop && desktopBootstrap.embeddedMode === 'desktop-onchain';
+    const hostMessageCryptoEnabled = isDesktopOnchainMode && desktopBootstrap.messageCrypto === 'host-v7';
+    const messageCryptoClientRef = useRef<ReturnType<typeof createDesktopMessageCryptoClient> | undefined>(undefined);
+    const desktopSenderPubkeyRef = useRef('');
 
     const location = useLocation();
     const navigate = useNavigate();
 
     const { key: locationKey, pathname } = location;
 
+    const [indexerApiUrlInvalid, setIdenaIndexerApiUrlInvalid] = useState<boolean>(false);
+    const indexerApiUrlInvalidRef = useRef(indexerApiUrlInvalid);
+
+    const loginMethod = initSession.loginMethod;
+    // Logged in and checked: the key unlocks to your address, or your node proved it owns its address. Logged in with
+    // your address, there's nothing to check, and nothing is proven.
+    const [sessionVerified, setSessionVerified] = useState<boolean>(initSession.loginMethod === 'address');
+    const [desktopCryptoAvailable, setDesktopCryptoAvailable] = useState(false);
+    const canUseMessages = (loginMethod === 'key' || loginMethod === 'rpc') && (!isDesktopOnchainMode || desktopCryptoAvailable);
+    const webAppUrl = initSession.loginMethod === 'address' ? initSession.webAppUrl : '';
+    // Gives the plain key messages are encrypted and decrypted with, and transactions signed with when logged in with a
+    // key, for one use.
+    const unlockKeyRef = useRef<UnlockKey>(lockedKey);
+    const inputPostDisabled = !sessionVerified;
+
+    const { nodeUrl, nodeKey } = browsingNode;
+    const [postersAddress, setPostersAddress] = useState<string>(initSession.loginMethod !== 'none' && initSession.address ? initSession.address : zeroAddress);
+    const postersAddressRef = useRef<string>(postersAddress);
+
+    useEffect(() => {
+        if (!hostMessageCryptoEnabled) {
+            messageCryptoClientRef.current = undefined;
+            setDesktopCryptoAvailable(false);
+            return;
+        }
+        if (!/^0x[0-9a-f]{40}$/.test(postersAddress.toLowerCase()) || postersAddress === zeroAddress) return;
+        const client = messageCryptoClientRef.current ?? createDesktopMessageCryptoClient();
+        messageCryptoClientRef.current = client;
+        let cancelled = false;
+        client({ operation: 'status', address: postersAddress.toLowerCase() }).then((response) => {
+            if (cancelled) return;
+            const result = response.result;
+            const available = result?.available === true && result.version === 'host-v7';
+            desktopSenderPubkeyRef.current = available && typeof result.pubkey === 'string' ? result.pubkey : '';
+            setDesktopCryptoAvailable(available);
+        });
+        return () => { cancelled = true; };
+    }, [hostMessageCryptoEnabled, postersAddress]);
+    const [findPostsWith, setFindPostsWith] = useState<string>(initSettings.findPostsWith);
+    const findPostsWithRef = useRef(findPostsWith);
+    const [indexerApiUrl, setIndexerApiUrl] = useState<string>(initSettings.indexerApiUrl);
+    const indexerApiUrlRef = useRef(indexerApiUrl);
+
     const [nodeAvailable, setNodeAvailable] = useState<boolean>(true);
+
+    useEffect(() => installDesktopBootstrapListener((nextBootstrap) => {
+        setDesktopBootstrap(nextBootstrap);
+        setDesktopBootstrapReady(true);
+    }), []);
+
     const nodeAvailableRef = useRef(nodeAvailable);
     const rpcClientRef = useRef(undefined as undefined | RpcClient);
-    const rpcInitRef = useRef<{ generation: number, timer: ReturnType<typeof setTimeout> | null }>({ generation: 0, timer: null });
-    const messageCryptoClientRef = useRef(undefined as undefined | ReturnType<typeof createDesktopMessageCryptoClient>);
-    const decryptMessageWithDesktopHost = async (payload: {
-        txHash: string;
-        messageHash: string;
-        senderCiphertext: string;
-        recipientCiphertext: string;
-        ciphertexts: string[];
-    }) => {
-        const response = await messageCryptoClientRef.current?.({
-            operation: 'decrypt-message',
-            address: postersAddressRef.current,
-            ...payload,
-        });
+    const [nodeAccess, setNodeAccess] = useState<NodeAccess>('checking');
 
-        if (!response?.result?.plaintext || !response.result.role) {
-            throw new Error(response?.error?.message || 'Desktop message decryption unavailable');
-        }
+    const [ads, setAds] = useState<ApprovedAd[]>([]);
+    const [currentAd, setCurrentAd] = useState<ApprovedAd | null>(null);
+    const currentAdRef = useRef(currentAd);
 
-        return {
-            plaintext: response.result.plaintext,
-            role: response.result.role,
-            ciphertextIndexes: response.result.ciphertextIndexes,
-        };
-    };
-    const [viewOnlyNode, setViewOnlyNode] = useState<boolean>(false);
-    const [inputNodeApplied, setInputNodeApplied] = useState<boolean>(desktopBootstrapReady);
-    const [inputPostersAddress, setInputPostersAddress] = useState<string>(initSettings.postersAddress);
-    const [inputPostersAddressApplied, setInputPostersAddressApplied] = useState<boolean>(true);
-    const [inputNodeUrl, setInputNodeUrl] = useState<string>(initSettings.nodeUrl);
-    const [inputNodeKey, setInputNodeKey] = useState<string>(initSettings.nodeKey);
-    const [appliedNodeUrl, setAppliedNodeUrl] = useState<string>(initSettings.nodeUrl);
-    const [postersAddress, setPostersAddress] = useState<string>(initSettings.postersAddress);
-    const postersAddressRef = useRef<string>(postersAddress);
-    const [postersAddressInvalid, setPostersAddressInvalid] = useState<boolean>(false);
-    const postersAddressInvalidRef = useRef<boolean>(postersAddressInvalid);
-    const [inputSendingTxs, setInputSendingTxs] = useState<string>(initSettings.sendingTxs);
-    const [webAppUrl, setWebAppUrl] = useState<string>(initSettings.webAppUrl);
-    const [inputCredentialsApplied, setInputCredentialsApplied] = useState<boolean>(true);
-    const [credentialsInvalid, setCredentialsInvalid] = useState<string>('Invalid key or password');
-    const [messageSettingsInvalid, setMessageSettingsInvalid] = useState<boolean>(true);
-    const [encryptedPrivateKey, setEncryptedPrivateKey] = useState<string>(initSettings.encryptedPrivateKey);
-    const [password, setPassword] = useState<string>(initSettings.password);
-    const [advancedContractControlsOpen, setAdvancedContractControlsOpen] = useState<boolean>(false);
-    const [legacyContractRiskAccepted, setLegacyContractRiskAccepted] = useState<boolean>(false);
-    const [inputSocialContractId, setInputSocialContractId] = useState<SocialContractId>(SOCIAL_CONTRACT_CURRENT.id);
-    const [activeSocialContractId, setActiveSocialContractId] = useState<SocialContractId>(SOCIAL_CONTRACT_CURRENT.id);
-    const activeSocialContract = getSocialContractById(activeSocialContractId);
-    const activeContractAddress = activeSocialContract.address;
-    // v13 cache entries lack chain/reorg provenance and can mis-tag historical
-    // contract transactions. Keep persisted content out of the IdenaAI bundle.
-    const [latestPosts, setLatestPosts] = useState<string[]>([]);
-    const [latestActivity, setLatestActivity] = useState<string[]>([]);
-    const postsRef = useRef({} as Record<string, Post>);
-    const postersRef = useRef({} as Record<string, Poster>);
     const [initialBlock, setInitialBlock] = useState<number>(0);
     const [initialBlockTimestamp, setInitialBlockTimestamp] = useState<number>(0);
     const [pastBlockCaptured, setPastBlockCaptured] = useState<number>(0);
@@ -242,64 +227,62 @@ function App() {
     const currentBlockCapturedRef = useRef(currentBlockCaptured);
     const [scanningPastBlocks, setScanningPastBlocks] = useState<boolean>(false);
     const scanningPastBlocksRef = useRef(scanningPastBlocks);
-    const [inputFindingPastPosts, setInputFindingPastPosts] = useState<string>(initSettings.findingPastPosts);
-    const inputFindingPastPostsRef = useRef(inputFindingPastPosts);
     const [noMorePastBlocks, setNoMorePastBlocks] = useState<boolean>(false);
-    const [indexerApiUrl, setIdenaIndexerApiUrl] = useState<string>(initSettings.indexerApiUrl);
-    const indexerApiUrlRef = useRef(indexerApiUrl);
-    const [indexerApiUrlInvalid, setIdenaIndexerApiUrlInvalid] = useState<boolean>(false);
-    const indexerApiUrlInvalidRef = useRef(indexerApiUrlInvalid);
-    const [inputIdenaIndexerApiUrl, setInputIdenaIndexerApiUrl] = useState<string>(initSettings.indexerApiUrl);
-    const [inputIdenaIndexerApiUrlApplied, setInputIdenaIndexerApiUrlApplied] = useState<boolean>(true);
+
+    const [latestPosts, setLatestPosts] = useState<string[]>([]);
+    const [latestActivity, setLatestActivity] = useState<string[]>([]);
+    // Kept in step with the states above by the scanners, which build on them without waiting for a render.
+    const latestPostsRef = useRef<string[]>([]);
+    const latestActivityRef = useRef<string[]>([]);
+    const [activityFeed, setActivityFeed] = useState<string[]>([]);
+    const activityFeedRef = useRef<string[]>([]);
+    const postsRef = useRef({} as Record<string, Post>);
+    const postersRef = useRef({} as Record<string, Poster>);
     const replyPostsTreeRef = useRef({} as Record<string, string>);
     const deOrphanedReplyPostsTreeRef = useRef({} as Record<string, string>);
     const forwardOrphanedReplyPostsTreeRef = useRef({} as Record<string, string>);
     const backwardOrphanedReplyPostsTreeRef = useRef({} as Record<string, string>);
     const continuationTokenRef = useRef(undefined as undefined | string);
-    const pastContractAddressRef = useRef(contractAddressCurrent);
+    const pastContractAddressRef = useRef(CONTRACT_ADDRESS);
     const [submitting, setSubmitting] = useState<boolean>(false);
     const [submittingPost, setSubmittingPost] = useState<string>('');
     const [submittingLike, setSubmittingLike] = useState<string>('');
     const [submittingTip, setSubmittingTip] = useState<string>('');
     const [submittingMessage, setSubmittingMessage] = useState<string>('');
-    const messageSendInFlightRef = useRef(false);
-    const [inputPostDisabled, setInputPostDisabled] = useState<boolean>(false);
     const browserStateHistoryRef = useRef<Record<string, BrowserStateHistorySettings>>({});
-    const postMediaAttachmentsRef = useRef<Record<string, PostMediaAttachment | undefined>>({});
-    const copyTxHandlerEnabledRef = useRef<boolean>(true);
+    const postMediaAttachmentsRef = useRef<Record<string, PostMediaAttachment[] | undefined>>({});
     const tipsRef = useRef<Record<string, Tip>>({});
     const postTipsRef = useRef<Record<string, PostTips>>({});
     const [idenaWalletBalance, setIdenaWalletBalance] = useState<string>('0');
     const postLatestActivityRef = useRef({} as Record<string, number>);
-    const latestMessagesForwardQueueRef = useRef([] as (EventTransaction | TransactionCached)[]);
-    const latestMessagesBackwardQueueRef = useRef([] as (EventTransaction | TransactionCached)[]);
     const [latestConversationActivity, setLatestConversationActivity] = useState<string[]>([]);
     const conversationsRef = useRef<Record<string, Conversation>>({});
     const messagesRef = useRef<Record<string, Message>>({});
     const profileActivityRef = useRef<Record<string, ProfileActivity>>({});
-    const postActivityRef = useRef<Map<string, PostActivityItem>>(new Map());
-    const activityOwnerRef = useRef(postersAddress.toLowerCase());
-    const [unreadPostActivities, setUnreadPostActivities] = useState(0);
-    const unreadPostActivityThisVisitRef = useRef<Set<string>>(new Set());
+    const notificationsRef = useRef<Map<string, NotificationItem>>(new Map());
+    const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
+    const unreadNotificationsThisVisitRef = useRef<Set<string>>(new Set());
     const messageReadStatusRef = useRef<Map<string, boolean>>(new Map());
-    const [unreadMessages, setUnreadMessages] = useState(0);
+    const [unreadMessages, setUnreadMessages] = useState<number>(0);
     const unreadMessagesThisVisitRef = useRef<Map<string, string>>(new Map());
     const prevPathnameRef = useRef(pathname);
 
-    // indexeddb cache of posts, posters, tips, messages
     const [cacheLoaded, setCacheLoaded] = useState<boolean>(false);
     const cachedPostsRef = useRef<Record<string, Post>>({});
     const cachedTipsRef = useRef<Record<string, Tip>>({});
     const cachedIgnoresRef = useRef<Record<string, IgnoreItem>>({});
-    const [messagesCacheLoaded, setMessagesCacheLoaded] = useState<boolean>(false);
     const cachedMessagesRef = useRef<Record<string, Message>>({});
-    const cacheReadyRef = useRef(false);
-    const scanGenerationRef = useRef(0);
-    const canUseCache = () => persistentCacheEnabled && cacheReadyRef.current;
+    const cachedLikesRef = useRef<Record<string, LikeAction>>({});
+    const cachedDeletesRef = useRef<Record<string, DeleteMarker>>({});
+    const cachedPublicMessagesRef = useRef<Record<string, Message>>({});
 
-    // modals
+    // postId → liker → their latest like or unlike.
+    const postLikesRef = useRef<Record<string, Record<string, LikeAction>>>({});
+    const deleteMarkersRef = useRef<Record<string, DeleteMarker>>({});
+
     const [modalOpen, setModalOpen] = useState<string>('');
-    const [messageFeeQuote, setMessageFeeQuote] = useState<{maxFee: string, remainingUploads: number} | null>(null);
+    const messageSendInFlightRef = useRef(false);
+    const [messageFeeQuote, setMessageFeeQuote] = useState<{ maxFee: string, remainingUploads: number } | null>(null);
     const messageFeeResolveRef = useRef<((accepted: boolean) => void) | null>(null);
     const finishMessageFeeConfirmation = (accepted: boolean) => {
         messageFeeResolveRef.current?.(accepted);
@@ -307,146 +290,28 @@ function App() {
         setMessageFeeQuote(null);
         setModalOpen('');
     };
-    const confirmMessageFee = (maxFee: string, remainingUploads: number) => new Promise<boolean>(resolve => {
+    const confirmMessageFee = (maxFee: string, remainingUploads: number) => new Promise<boolean>((resolve) => {
         messageFeeResolveRef.current = resolve;
-        setMessageFeeQuote({maxFee, remainingUploads});
+        setMessageFeeQuote({ maxFee, remainingUploads });
         setModalOpen('messageFee');
     });
-    const modalLikePostsRef = useRef<Array<Post | Message>>([]);
+    const modalLikePostsRef = useRef<(Post | Message)[]>([]);
     const modalTipsRef = useRef<Tip[]>([]);
     const modalSendTipRef = useRef<{ location: string, postId: string }>(undefined);
     const modalAddMediaRef = useRef<string>('');
     const modalRpcMakePostRef = useRef<{ location: string, replyToPostId?: string, channelId?: string }>({ location: '' });
-    const modalRpcSendMessageRef = useRef<{ location: string, recipients: string[], replyToMessageId?: string }>({ location: '', recipients: [] });
-    const modalExpandImageRef = useRef<{ image?: File, cid?: string }>({});
-    const modalSubmitPubKeyRef = useRef<{ address: string }>({ address: '' });
-    const [mainComposerCostEstimate, setMainComposerCostEstimate] = useState<RpcPostCostEstimate | null>(null);
-    const [mainComposerCostEstimateError, setMainComposerCostEstimateError] = useState<string>('');
-    const [mainComposerCostEstimateLoading, setMainComposerCostEstimateLoading] = useState<boolean>(false);
-    const [flashNotice, setFlashNotice] = useState<FlashNotice | null>(null);
-    const flashNoticeTimeoutRef = useRef<number | undefined>(undefined);
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-    const clearFlashNotice = () => {
-        if (flashNoticeTimeoutRef.current) {
-            window.clearTimeout(flashNoticeTimeoutRef.current);
-            flashNoticeTimeoutRef.current = undefined;
-        }
-        setFlashNotice(null);
+    const modalRpcSendMessageRef = useRef<{ location: string, recipients: string[], kind: MessageKind, replyToMessageId?: string }>({ location: '', recipients: [], kind: 'private' });
+    const modalExpandImageRef = useRef<{ items: MediaItem[], index: number }>({ items: [], index: 0 });
+    const modalSubmitPubkeyRef = useRef<{ address: string }>({ address: '' });
+    const modalModerationRef = useRef<ModerationRequest>({ kind: 'moderate', address: '' });
+    const modalLockedRef = useRef(false);
+    const closeModal = () => {
+        if (!modalLockedRef.current) setModalOpen('');
+        if (modalOpen === 'messageFee') finishMessageFeeConfirmation(false);
     };
+    const revealedPostIdsRef = useRef<Set<string>>(new Set());
+    const moderatorRoleRef = useRef<ModeratorRole | undefined>(undefined);
 
-    const showFlashNotice = (type: FlashNotice['type'], text: string) => {
-        if (flashNoticeTimeoutRef.current) {
-            window.clearTimeout(flashNoticeTimeoutRef.current);
-        }
-
-        setFlashNotice({ type, text });
-        flashNoticeTimeoutRef.current = window.setTimeout(() => {
-            setFlashNotice(null);
-            flashNoticeTimeoutRef.current = undefined;
-        }, 8000);
-    };
-
-    const isSameAddress = (left?: string, right?: string) =>
-        (left || '').toLowerCase() === (right || '').toLowerCase();
-
-    const postTargetsActiveContract = (post?: Post) => {
-        if (!post) {
-            return true;
-        }
-        if (post.contractAddress) {
-            return isSameAddress(post.contractAddress, activeContractAddress);
-        }
-        return isSameAddress(activeContractAddress, contractAddressCurrent) &&
-            post.timestamp > breakingChanges.v12.timestamp;
-    };
-
-    const normalizePostIdForActiveContract = (postId?: string | null) =>
-        normalizeSocialPostIdForContract(postId, activeContractAddress);
-
-    const normalizeChannelIdForActiveContract = (channelId?: string | null) =>
-        normalizeSocialChannelIdForContract(channelId, activeContractAddress);
-
-    const handleApplySocialContract = () => {
-        const nextContract = getSocialContractById(inputSocialContractId);
-
-        if (nextContract.legacy && !legacyContractRiskAccepted) {
-            showFlashNotice('warning', 'Tick the legacy contract acknowledgement before switching contract target.');
-            return;
-        }
-
-        if (nextContract.id !== activeSocialContractId) {
-            cacheReadyRef.current = false;
-            scanGenerationRef.current++;
-        }
-        setActiveSocialContractId(nextContract.id);
-        setMainComposerCostEstimate(null);
-        setMainComposerCostEstimateError('');
-        currentBlockCapturedRef.current = 0;
-        setCurrentBlockCaptured(0);
-        showFlashNotice(
-            nextContract.legacy ? 'warning' : 'success',
-            `idena.social calls now target ${nextContract.label}.`
-        );
-    };
-
-    useEffect(() => {
-        return installDesktopBootstrapListener((nextBootstrap) => {
-            setDesktopBootstrap(nextBootstrap);
-            setDesktopBootstrapReady(true);
-        });
-    }, []);
-
-    useEffect(() => {
-        return () => {
-            if (flashNoticeTimeoutRef.current) {
-                window.clearTimeout(flashNoticeTimeoutRef.current);
-            }
-        };
-    }, []);
-
-    useEffect(() => {
-        if (!desktopBootstrapReady || !isDesktopOnchainMode) {
-            return;
-        }
-
-        setInputNodeUrl(desktopBootstrap.nodeUrl || defaultNodeUrl);
-        setInputNodeKey(defaultNodeApiKey);
-        setInputSendingTxs('rpc');
-        setInputFindingPastPosts(desktopBootstrap.findingPastPosts || 'rpc');
-        setInputIdenaIndexerApiUrl(desktopBootstrap.indexerApiUrl || officialIndexerApiUrl);
-        setInputIdenaIndexerApiUrlApplied(true);
-        setInputNodeApplied(true);
-    }, [desktopBootstrap, desktopBootstrapReady, isDesktopOnchainMode]);
-
-    useEffect(() => {
-        messageCryptoClientRef.current = hostMessageCryptoEnabled
-            ? createDesktopMessageCryptoClient()
-            : undefined;
-    }, [hostMessageCryptoEnabled]);
-
-    useEffect(() => {
-        if (!hostMessageCryptoEnabled || !isValidLowerCaseAddress(postersAddress.toLowerCase())) {
-            return;
-        }
-
-        let cancelled = false;
-        (async () => {
-            const response = await messageCryptoClientRef.current?.({
-                operation: 'status',
-                address: postersAddress,
-            });
-            if (!cancelled) {
-                setCredentialsInvalid(response?.result?.available ? '' : response?.error?.message || 'Desktop messaging unavailable');
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [hostMessageCryptoEnabled, postersAddress]);
-
-    // miscellaneous
     const [, forceUpdate] = useReducer(x => x + 1, 0);
 
 
@@ -462,272 +327,378 @@ function App() {
         rerender && forceUpdate();
     };
 
-    const addPostActivity = async (activity: PostActivityItem, owner: string) => {
-        if (owner.toLowerCase() !== postersAddressRef.current.toLowerCase()) return false;
-        const key = getPostActivityKey(activity);
-        if (postActivityRef.current.has(key)) return false;
-        postActivityRef.current.set(key, activity);
-        await cachePostActivity(activity, owner);
+    const addNotification = async (newNotification: NotificationItem, owner: string) => {
+        const notificationKey = getNotificationKey(newNotification);
+
+        if (notificationsRef.current.has(notificationKey)) {
+            return false;
+        }
+
+        notificationsRef.current.set(notificationKey, newNotification);
+        await cacheNotification(newNotification, owner);
         return true;
     };
 
+    // Drops the notification of something undone (an unliked like), and counts it off if it was unread. It's deleted from
+    // the cache even if it isn't loaded: it can be from an earlier session.
+    const removeNotification = async (notificationKey: string, owner: string) => {
+        const notification = notificationsRef.current.get(notificationKey);
+
+        if (notification) {
+            notificationsRef.current.delete(notificationKey);
+            if (notification.read === false) setUnreadNotifications((unread) => Math.max(0, unread - 1));
+        }
+
+        await deleteNotification(notificationKey, owner);
+    };
+
+    // Marks every unread notification read, including ones not listed yet, and drops this visit's unread highlights and badge count now rather than on leaving the page.
+    const markAllNotificationsRead = () => {
+        let newlyReadCount = 0;
+        notificationsRef.current.forEach((notification, notificationKey) => {
+            if (notification.read !== false) return;
+            const newNotification = { ...notification, read: true };
+            notificationsRef.current.set(notificationKey, newNotification);
+            cacheNotification(newNotification, postersAddress);
+            newlyReadCount++;
+        });
+        const readCount = unreadNotificationsThisVisitRef.current.size + newlyReadCount;
+        unreadNotificationsThisVisitRef.current.clear();
+        setUnreadNotifications((unread) => Math.max(0, unread - readCount));
+    };
+
+    // Marks every unread message read, including ones in collapsed or not yet listed conversations, and drops this visit's "new" highlights and badge count now rather than on leaving the page.
+    const markAllMessagesRead = () => {
+        let newlyReadCount = 0;
+        messageReadStatusRef.current.forEach((read, messageId) => {
+            if (read !== false) return;
+            messageReadStatusRef.current.set(messageId, true);
+            cacheMessageReadStatus(messageId, true, postersAddress);
+            newlyReadCount++;
+        });
+        const readCount = unreadMessagesThisVisitRef.current.size + newlyReadCount;
+        unreadMessagesThisVisitRef.current.clear();
+        setUnreadMessages((unread) => Math.max(0, unread - readCount));
+    };
+
     const addUnreadMessage = async (messageId: string, owner: string) => {
-        if (owner.toLowerCase() !== postersAddressRef.current.toLowerCase()) return false;
-        if (messageReadStatusRef.current.has(messageId)) return false;
+        if (messageReadStatusRef.current.has(messageId)) {
+            return false;
+        }
+
         messageReadStatusRef.current.set(messageId, false);
         await cacheMessageReadStatus(messageId, false, owner);
         return true;
     };
 
-    useEffect(() => {
-        const owner = postersAddress.toLowerCase();
-        if (activityOwnerRef.current === owner) return;
-        activityOwnerRef.current = owner;
-        postActivityRef.current.clear();
-        messageReadStatusRef.current.clear();
-        unreadPostActivityThisVisitRef.current.clear();
-        unreadMessagesThisVisitRef.current.clear();
-        setUnreadPostActivities(0);
-        setUnreadMessages(0);
-    }, [postersAddress]);
-
-    useEffect(() => {
-        if (prevPathnameRef.current === '/postactivity' && pathname !== '/postactivity') {
-            setUnreadPostActivities(count => Math.max(0, count - unreadPostActivityThisVisitRef.current.size));
-            unreadPostActivityThisVisitRef.current.clear();
-        }
-        let readMessages = 0;
-        unreadMessagesThisVisitRef.current.forEach((readOnPathname, messageId) => {
-            if (readOnPathname !== pathname) {
-                unreadMessagesThisVisitRef.current.delete(messageId);
-                readMessages++;
-            }
-        });
-        if (readMessages) setUnreadMessages(count => Math.max(0, count - readMessages));
-        prevPathnameRef.current = pathname;
-    }, [pathname]);
-
     const setRpcClient = (idenaNodeUrl: string, idenaNodeApiKey: string, setNodeAvailable: React.Dispatch<React.SetStateAction<boolean>>) => {
-        const changingNode = appliedNodeUrl !== idenaNodeUrl;
-        if (changingNode) {
-            cacheReadyRef.current = false;
-            scanGenerationRef.current++;
-            setCacheLoaded(false);
-            setMessagesCacheLoaded(false);
-            postsRef.current = {};
-            postersRef.current = {};
-            tipsRef.current = {};
-            postTipsRef.current = {};
-            messagesRef.current = {};
-            conversationsRef.current = {};
-            latestMessagesForwardQueueRef.current = [];
-            latestMessagesBackwardQueueRef.current = [];
-            profileActivityRef.current = {};
-            postActivityRef.current = new Map();
-            messageReadStatusRef.current = new Map();
-            unreadPostActivityThisVisitRef.current.clear();
-            unreadMessagesThisVisitRef.current.clear();
-            setUnreadPostActivities(0);
-            setUnreadMessages(0);
-            setLatestPosts([]);
-            setLatestActivity([]);
-            setLatestConversationActivity([]);
-            currentBlockCapturedRef.current = 0;
-            pastBlockCapturedRef.current = 0;
-            partialPastBlockCapturedRef.current = { lastBlockHeight: 0, lastValidTxHash: '' };
-            continuationTokenRef.current = undefined;
-            pastContractAddressRef.current = contractAddressCurrent;
-            setCurrentBlockCaptured(0);
-            setPastBlockCaptured(0);
-            setInitialBlock(0);
-            setInitialBlockTimestamp(0);
-            setScanningPastBlocks(false);
-        }
-        setAppliedNodeUrl(idenaNodeUrl);
-        const generation = ++rpcInitRef.current.generation;
-        if (rpcInitRef.current.timer) {
-            clearTimeout(rpcInitRef.current.timer);
-            rpcInitRef.current.timer = null;
-        }
-        const client = isDesktopOnchainMode
+        rpcClientRef.current = isDesktopOnchainMode
             ? createDesktopRpcClient(setNodeAvailable)
             : getRpcClient({ idenaNodeUrl, idenaNodeApiKey }, setNodeAvailable);
-        rpcClientRef.current = client;
-        let warnedSync = false;
 
-        const initialize = async () => {
-            const { result: syncingResult } = await client('bcn_syncing', []);
-            if (generation !== rpcInitRef.current.generation) return;
+        (async function() {
+            const { result: syncingResult } = await rpcClientRef.current!('bcn_syncing', []);
 
-            if (!syncingResult) {
-                showFlashNotice('error', 'Your node has an issue. Please check the RPC URL or API key.');
-                return;
-            }
-            if (syncingResult.syncing) {
-                if (!warnedSync) {
-                    showFlashNotice('warning', 'Your node is still syncing. Messaging will become available after synchronization.');
-                    warnedSync = true;
+            if (!syncingResult || syncingResult.syncing) {
+                setNodeAccess('unavailable');
+
+                if (isDesktopOnchainMode) return;
+
+                if (loginMethod === 'rpc') {
+                    endSessionAndReload(`Your node at ${idenaNodeUrl} ${syncingResult ? 'is still syncing' : 'didn\'t answer'}, so you were logged out.`);
+                    return;
                 }
-                rpcInitRef.current.timer = setTimeout(initialize, 3000);
+
+                const changeIt = loginMethod === 'key' || loginMethod === 'address' ? 'To use another node, log out and log in again with it.' : 'To use another node, log in with it on the login page.';
+                alert(syncingResult ? `The node at ${idenaNodeUrl} is still syncing. Please try again once it has finished. ${changeIt}` : `The node at ${idenaNodeUrl} isn't answering. ${changeIt}`);
                 return;
             }
 
-            writeLocalStorage('nodeUrl', idenaNodeUrl);
-
-            if (!initialBlock || changingNode) {
-                const { result: getLastBlockResult } = inputFindingPastPosts === 'indexer-api'
-                    ? await getLastBlockWithIdenaIndexerApi(indexerApiUrl)
-                    : await client('bcn_lastBlock', []);
-                if (generation !== rpcInitRef.current.generation) return;
-                const initialBlockTimestamp = inputFindingPastPosts === 'indexer-api'
-                    ? getTimestampFromIndexerApi(getLastBlockResult?.timestamp)
-                    : getLastBlockResult?.timestamp;
+            if (!initialBlock) {
+                const { result: getLastBlockResult } = findPostsWith === 'indexer-api' ? await getLastBlockWithIdenaIndexerApi(indexerApiUrl) : await rpcClientRef.current!('bcn_lastBlock', []);
                 setInitialBlock(getLastBlockResult?.height ?? 0);
-                setInitialBlockTimestamp(initialBlockTimestamp ?? 0);
+                const timestamp = findPostsWith === 'indexer-api' ? getTimestampFromIndexerApi(getLastBlockResult?.timestamp) : getLastBlockResult?.timestamp;
+                setInitialBlockTimestamp(timestamp ?? 0);
                 setScanningPastBlocks(true);
             }
 
-            const { result: getCoinbaseAddrResult } = await client('dna_getCoinbaseAddr', [], true);
-            if (generation !== rpcInitRef.current.generation) return;
+            const { result: getCoinbaseAddrResult } = await rpcClientRef.current!('dna_getCoinbaseAddr', [], true);
 
-            if (getCoinbaseAddrResult) {
-                setViewOnlyNode(false);
-            } else {
-                setViewOnlyNode(true);
+            setNodeAccess(getCoinbaseAddrResult ? 'full' : 'restricted');
+
+            if (loginMethod === 'rpc') {
+                if (isDesktopOnchainMode) {
+                    // The host proves the node identity and signs calls. Never export its key into the frame.
+                    const address = typeof getCoinbaseAddrResult === 'string' ? getCoinbaseAddrResult.toLowerCase() : '';
+                    if (!/^0x[0-9a-f]{40}$/.test(address)) {
+                        setNodeAccess('unavailable');
+                        return;
+                    }
+                    if (address !== postersAddressRef.current.toLowerCase()) {
+                        setPostersAddress(address);
+                    }
+                    setSessionVerified(true);
+                    setAds([defaultAd as ApprovedAd]);
+                    return;
+                }
+                // The node's exported key unlocks to its address: proof that this browser's user owns it.
+                const checked = await checkFullAccessNode(rpcClientRef.current!);
+
+                if ('error' in checked) {
+                    endSessionAndReload(`Logged out: ${checked.error}`);
+                    return;
+                }
+
+                unlockKeyRef.current = () => unlockExportedKey(checked.key);
+                if (checked.address.toLowerCase() !== postersAddressRef.current.toLowerCase()) {
+                    updateSessionAddress(checked.address);
+                    setPostersAddress(checked.address);
+                }
+                setSessionVerified(true);
             }
 
-            if (inputSendingTxs === 'rpc') {
-                setPostersAddress(getCoinbaseAddrResult || '');
+            if ((loginMethod === 'key' || loginMethod === 'address') && getCoinbaseAddrResult) {
+                endSessionAndReload(`Logging in with a private key or address needs a restricted node, such as ${defaultNodeUrl}, and the node you browse with (${idenaNodeUrl}) has full access. Log in again with a restricted node, or log in with this one on the "Own node" tab.`);
+                return;
             }
 
-        };
-        void initialize();
+            const adsClient = new IdenaApprovedAds({ idenaNodeUrl, idenaNodeApiKey });
+
+            try {
+                const ads = await adsClient.getApprovedAds();
+                setAds([defaultAd as ApprovedAd, ...ads]);
+            } catch (error) {
+                console.error(error);
+                setAds([defaultAd as ApprovedAd]);
+            }
+
+        })();
     };
 
-    useEffect(() => () => {
-        ++rpcInitRef.current.generation;
-        if (rpcInitRef.current.timer) clearTimeout(rpcInitRef.current.timer);
+    // Moderation's history comes from the node when posts are found with RPC and the contract has a history index (the
+    // whole history for a moderator, otherwise the contract's state and what follows), otherwise from the indexer.
+    const syncModerationHistory = () => findPostsWithRef.current === 'rpc' && moderationConfig?.historyIndex
+        ? syncModerationFromNode(rpcClientRef.current!, !!moderatorRoleRef.current)
+        : syncModeration(indexerApiUrlRef.current);
+
+    const endSessionAndReload = (notice: string) => {
+        if (isDesktopOnchainMode) {
+            setNodeAccess('unavailable');
+            console.error(notice);
+            return;
+        }
+        endSession({ manual: false });
+        setLoginNotice(notice);
+        clearBlocksCapturedRange().then(() => window.location.replace('/login'));
+    };
+
+    // Logs out and forgets the account in this browser: its session, and its messages, notifications and read status.
+    // Other tabs logged in with it log out too.
+    const logoutHandler = () => {
+        if (isDesktopOnchainMode) return;
+        if (!confirm('Log out? Your login, messages and notifications will be removed from this browser.')) {
+            return;
+        }
+
+        logOutAndForget(postersAddressRef.current);
+    };
+
+    useEffect(() => {
+        if (loginMethod === 'none' || isDesktopOnchainMode) {
+            return;
+        }
+
+        // The tab that logged out clears the account's data: this one only ends its session.
+        return onLogoutElsewhere((address) => {
+            if (address === postersAddressRef.current.toLowerCase()) {
+                endSession({ manual: true });
+                window.location.replace('/');
+            }
+        });
+    }, []);
+
+    const openLogin = () => {
+        if (isDesktopOnchainMode) return;
+        navigate('/login', { state: { from: `${pathname}${location.search}` } });
+    };
+
+    const unlockKey: UnlockKey = () => unlockKeyRef.current();
+
+    const getSigner = (): TxSigner => loginMethod === 'rpc'
+        ? { loginMethod: 'rpc' }
+        : loginMethod === 'address'
+            ? { loginMethod: 'address', webAppUrl }
+            : { loginMethod: 'key', unlockKey };
+
+    useEffect(() => {
+        if (embeddedDesktop && !desktopBootstrapReady) return;
+        setRpcClient(isDesktopOnchainMode ? desktopBootstrap.nodeUrl || activeNode.url : activeNode.url, activeNode.key, setNodeAvailable);
+
+        if (!cacheLoaded) {
+            Promise.all([
+                loadPostsCache(),
+                loadTipsCache(),
+                loadPostersCache(),
+                loadIgnoresCache(),
+                likesStore.load(),
+                deletesStore.load(),
+                publicMessagesStore.load(),
+                loadModeration(),
+            ]).then(async ([cachedPosts, cachedTips, cachedPosters, cachedIgnores, cachedLikes, cachedDeletes, cachedPublicMessages]) => {
+                cachedPostsRef.current = { ...cachedPostsRef.current, ...cachedPosts };
+                cachedTipsRef.current = { ...cachedTipsRef.current, ...cachedTips };
+                postersRef.current = { ...postersRef.current, ...cachedPosters };
+                cachedIgnoresRef.current = { ...cachedIgnoresRef.current, ...cachedIgnores };
+                cachedLikesRef.current = { ...cachedLikesRef.current, ...cachedLikes };
+                cachedDeletesRef.current = { ...cachedDeletesRef.current, ...cachedDeletes };
+                Object.values(cachedDeletes).forEach((deleteMarker) => {
+                    deleteMarkersRef.current[getDeleteKey(deleteMarker.postId, deleteMarker.deleter)] = deleteMarker;
+                });
+                cachedPublicMessagesRef.current = { ...cachedPublicMessagesRef.current, ...cachedPublicMessages };
+
+                // Catch up on moderation before the scanners start, so they don't fetch the content of hidden posts.
+                // Don't hold the feed back for long: polling picks up whatever this misses.
+                if (moderationConfig) {
+                    const startupSync = Promise.all([
+                        syncModerationHistory(),
+                        refreshModerationEpoch(rpcClientRef.current!),
+                    ]).then(([{ changed }, epochChanged]) => {
+                        if (changed || epochChanged) {
+                            forceUpdate();
+                        }
+                    }).catch((error) => {
+                        // Never keep the feed from loading: polling retries.
+                        console.error(error);
+                    });
+                    await Promise.race([startupSync, new Promise((resolve) => setTimeout(resolve, MODERATION_STARTUP_WAIT_MS))]);
+                }
+
+                setCacheLoaded(true);
+            });
+        }
+    }, [desktopBootstrapReady, isDesktopOnchainMode]);
+
+    useEffect(() => {
+        const owner = postersAddress.toLowerCase();
+        let ignore = false;
+
+        loadNotificationsCache(owner).then((cachedNotifications) => {
+            if (ignore || postersAddressRef.current.toLowerCase() !== owner) return;
+
+            let totalUnread = 0;
+            cachedNotifications.forEach((notification, notificationKey) => {
+                if (!notificationsRef.current.has(notificationKey)) {
+                    notificationsRef.current.set(notificationKey, notification);
+                    if (notification.read === false) totalUnread++;
+                }
+            });
+            setUnreadNotifications(totalUnread);
+        });
+
+        // StrictMode runs this effect twice in dev, drop the first load or it marks every key as present and the second counts 0.
+        return () => {
+            ignore = true;
+        };
+    }, [postersAddress]);
+
+    useEffect(() => {
+        const owner = postersAddress.toLowerCase();
+        let ignore = false;
+
+        loadMessageReadStatusCache(owner).then((cachedMessageReadStatus) => {
+            if (ignore || postersAddressRef.current.toLowerCase() !== owner) return;
+
+            let totalUnread = 0;
+            cachedMessageReadStatus.forEach((read, messageId) => {
+                if (!messageReadStatusRef.current.has(messageId)) {
+                    messageReadStatusRef.current.set(messageId, read);
+                    if (read === false) totalUnread++;
+                }
+            });
+            setUnreadMessages(totalUnread);
+        });
+
+        // StrictMode runs this effect twice in dev, drop the first load or it marks every key as present and the second counts 0.
+        return () => {
+            ignore = true;
+        };
+    }, [postersAddress]);
+
+    useEffect(() => {
+        if (prevPathnameRef.current === '/notifications' && pathname !== '/notifications') {
+            const readCount = unreadNotificationsThisVisitRef.current.size;
+            setUnreadNotifications((unread) => unread - readCount);
+            unreadNotificationsThisVisitRef.current.clear();
+        }
+        // messages are read on /messages and /conversation/* pages, the new page has already rendered (and marked its own messages read) by now, so only count off those read on a page we've left.
+        let readMessagesCount = 0;
+        unreadMessagesThisVisitRef.current.forEach((readOnPathname, messageId) => {
+            if (readOnPathname !== pathname) {
+                unreadMessagesThisVisitRef.current.delete(messageId);
+                readMessagesCount++;
+            }
+        });
+        if (readMessagesCount) {
+            const readCount = readMessagesCount;
+            setUnreadMessages((unread) => unread - readCount);
+        }
+        prevPathnameRef.current = pathname;
+    }, [pathname]);
+
+    // Revealed hidden posts don't stay open: navigating away hides them again.
+    useEffect(() => {
+        revealedPostIdsRef.current = new Set();
+    }, [pathname]);
+
+    useEffect(() => {
+        if (nodeAvailable && sessionVerified && canUseMessages && !isDesktopOnchainMode) {
+            loadMessagesCache(postersAddress, unlockKey).then((cachedMessages) => {
+                cachedMessagesRef.current = { ...cachedMessagesRef.current, ...cachedMessages };
+            });
+        }
+    }, [postersAddress, nodeAvailable, sessionVerified, canUseMessages]);
+
+    useEffect(() => {
+        if (findPostsWith === 'indexer-api') {
+            applyIndexerApiUrl(indexerApiUrl);
+        }
+
+        // Logged in with a key, unlocked before the app started (Unlock.tsx): it must be your address's.
+        if (initSession.loginMethod === 'key') {
+            const { address } = initSession;
+
+            getUnlockedKey().then((privateKey) => extractPubkeyAddressFromPrivateKey(privateKey).address.toLowerCase(), () => '').then((keyAddress) => {
+                if (keyAddress !== address.toLowerCase()) {
+                    endSessionAndReload(`Your saved key no longer unlocks ${address}. Please log in again.`);
+                    return;
+                }
+
+                unlockKeyRef.current = getUnlockedKey;
+                setSessionVerified(true);
+            });
+        }
     }, []);
 
     useEffect(() => {
-        if (inputNodeApplied) {
-            setRpcClient(inputNodeUrl, inputNodeKey, setNodeAvailable);
+        setCurrentAd(ads[0]);
+        if (ads.length) {
+            setCurrentAd(ads[0]);
+
+            let rotateAdsIntervalId: NodeJS.Timeout;
+
+            async function recurse() {
+                rotateAdsIntervalId = setTimeout(() => {
+                    const adIndex = ads.findIndex((ad) => ad.cid === currentAdRef.current?.cid);
+                    const nextIndex = adIndex !== (ads.length - 1) ? adIndex + 1 : 0;
+                    setCurrentAd(ads[nextIndex]);
+                    recurse();
+                }, ADS_INTERVAL);
+            };
+            recurse();
+
+            return () => clearInterval(rotateAdsIntervalId);
         }
-    }, [inputNodeApplied, inputNodeUrl, inputNodeKey, isDesktopOnchainMode]);
-
-    useEffect(() => {
-        let cancelled = false;
-        cacheReadyRef.current = false;
-        setCacheLoaded(false);
-        setMessagesCacheLoaded(false);
-        cachedPostsRef.current = {};
-        cachedTipsRef.current = {};
-        cachedIgnoresRef.current = {};
-        cachedMessagesRef.current = {};
-
-        if (!desktopBootstrapReady) return;
-        if (!persistentCacheEnabled) {
-            setCacheLoaded(true);
-            setMessagesCacheLoaded(true);
-            return;
-        }
-
-        (async () => {
-            const scope = `${appliedNodeUrl.trim().toLowerCase()}|${contractAddressCurrent.toLowerCase()}`;
-            if (readLocalStorage(contentCacheScopeKey) !== scope) {
-                if (!await clearContentCaches()) {
-                    if (!cancelled) setCacheLoaded(true);
-                    return;
-                }
-                writeLocalStorage(contentCacheScopeKey, scope);
-            }
-            const [cachedPosts, cachedTips, cachedPosters, cachedIgnores] = await Promise.all([
-                loadPostsCache(), loadTipsCache(), loadPostersCache(), loadIgnoresCache(),
-            ]);
-            if (!cancelled) {
-                cachedPostsRef.current = cachedPosts;
-                cachedTipsRef.current = cachedTips;
-                postersRef.current = { ...postersRef.current, ...cachedPosters };
-                cachedIgnoresRef.current = cachedIgnores;
-                cacheReadyRef.current = true;
-                setCacheLoaded(true);
-            }
-        })().catch(() => {
-            if (!cancelled) setCacheLoaded(true);
-        });
-
-        return () => { cancelled = true; };
-    }, [appliedNodeUrl, activeSocialContractId, desktopBootstrapReady, persistentCacheEnabled]);
-
-    useEffect(() => {
-        if (!cacheLoaded) return;
-        if (!canUseCache() || hostMessageCryptoEnabled) {
-            cachedMessagesRef.current = {};
-            setMessagesCacheLoaded(true);
-            return;
-        }
-
-        if (nodeAvailable && !credentialsInvalid && !(inputSendingTxs === 'rpc' && viewOnlyNode)) {
-            loadMessagesCache(postersAddress, encryptedPrivateKey, password).then((cachedMessages) => {
-                cachedMessagesRef.current = { ...cachedMessagesRef.current, ...cachedMessages };
-                setMessagesCacheLoaded(true);
-            });
-        }
-    }, [postersAddress, nodeAvailable, inputSendingTxs, credentialsInvalid, viewOnlyNode, encryptedPrivateKey, password, hostMessageCryptoEnabled, cacheLoaded, persistentCacheEnabled]);
-
-    useEffect(() => {
-        if (inputPostersAddressApplied && inputSendingTxs === 'idena-app') {
-            setPostersAddress(inputPostersAddress);
-            writeLocalStorage('postersAddress', inputPostersAddress);
-
-            if (inputPostersAddress === zeroAddress) {
-                setPostersAddressInvalid(true);
-            } else {
-                (async function() {
-                    const { result: getBalanceResult } = await rpcClientRef.current!('dna_getBalance', [inputPostersAddress]);
-
-                    if (!getBalanceResult) {
-                        setPostersAddressInvalid(true);
-                    } else {
-                        if (Number(getBalanceResult.balance) === 0) {
-                            showFlashNotice('warning', 'Your address has no iDNA. Posting will fail until it is funded.');
-                        }
-                        setIdenaWalletBalance(getBalanceResult.balance);
-                        setPostersAddressInvalid(false);
-                    }
-                })();
-            }
-        }
-    }, [inputPostersAddressApplied]);
-
-    useEffect(() => {
-        if (inputIdenaIndexerApiUrlApplied && inputFindingPastPosts === 'indexer-api') {
-            setIdenaIndexerApiUrl(inputIdenaIndexerApiUrl);
-            writeLocalStorage('indexerApiUrl', inputIdenaIndexerApiUrl);
-
-            (async function() {
-                const { result, error } = await getPastTxsWithIdenaIndexerApi(inputIdenaIndexerApiUrl, contractAddressCurrent, 1);
-
-                if (!error && result?.length === 1 && result?.[0]?.contractAddress === contractAddressCurrent) {
-                    setIdenaIndexerApiUrlInvalid(false);
-                } else {
-                    setIdenaIndexerApiUrlInvalid(true);
-                }
-            })();
-        }
-    }, [inputIdenaIndexerApiUrlApplied]);
-
-    useEffect(() => {
-        if (
-            !nodeAvailable ||
-            !!credentialsInvalid ||
-            inputSendingTxs === 'rpc' && viewOnlyNode
-        ) {
-            setMessageSettingsInvalid(true);
-        } else {
-            setMessageSettingsInvalid(false);
-        }
-    }, [nodeAvailable, inputSendingTxs, credentialsInvalid, viewOnlyNode]);
+    }, [ads]);
 
     useEffect(() => {
         nodeAvailableRef.current = nodeAvailable;
@@ -746,8 +717,12 @@ function App() {
     }, [pastBlockCaptured]);
 
     useEffect(() => {
-        inputFindingPastPostsRef.current = inputFindingPastPosts;
-    }, [inputFindingPastPosts]);
+        currentAdRef.current = currentAd;
+    }, [currentAd]);
+
+    useEffect(() => {
+        findPostsWithRef.current = findPostsWith;
+    }, [findPostsWith]);
 
     useEffect(() => {
         indexerApiUrlRef.current = indexerApiUrl;
@@ -759,55 +734,54 @@ function App() {
 
     useEffect(() => {
         postersAddressRef.current = postersAddress;
+        setOwnReporter(postersAddress);
     }, [postersAddress]);
 
-    useEffect(() => {
-        postersAddressInvalidRef.current = postersAddressInvalid;
-    }, [postersAddressInvalid]);
+    // The scanners decode your messages as they find them, which needs your key: logged in, they wait for the session's check.
+    const sessionReady = loginMethod === 'none' || (sessionVerified && (!isDesktopOnchainMode || desktopCryptoAvailable));
 
     type RecurseForward = () => Promise<void>;
     useEffect(() => {
         let recurseForwardIntervalId: NodeJS.Timeout | undefined;
 
-        if (inputNodeApplied && initialBlock && nodeAvailable && cacheLoaded) {
-            if (isDesktopOnchainMode) {
-                setCurrentBlockCaptured(initialBlock);
-                return undefined;
-            }
+        if (initialBlock && nodeAvailable && cacheLoaded && sessionReady) {
+            // Cleanup can only clear a pending timeout: a scan in flight still calls recurse when done, so it must stop there or two loops run.
             let cancelled = false;
+
             (async function recurseForward() {
                 if (!cancelled && nodeAvailableRef.current) {
                     const recurseDirection = 'forward';
-                    const contentSource = inputFindingPastPostsRef.current === 'rpc' ? 'rpc' : 'indexer-api';
+                    const contentSource = findPostsWithRef.current === 'rpc' ? 'rpc' : 'indexer-api';
                     const pendingBlock = currentBlockCapturedRef.current ? currentBlockCapturedRef.current + 1 : initialBlock;
-                    const contractAddress = activeContractAddress;
+                    const contractAddress = CONTRACT_ADDRESS;
                     recurseForwardIntervalId = setTimeout(postScannerFactory(recurseDirection, contentSource, recurseForward, setCurrentBlockCaptured, currentBlockCapturedRef, contractAddress, pendingBlock), POLLING_INTERVAL);
                 }
             } as RecurseForward)();
 
             return () => {
                 cancelled = true;
-                if (recurseForwardIntervalId) clearTimeout(recurseForwardIntervalId);
+                clearInterval(recurseForwardIntervalId);
             };
         } else {
-            recurseForwardIntervalId && clearTimeout(recurseForwardIntervalId);
+            recurseForwardIntervalId && clearInterval(recurseForwardIntervalId);
         }
-    }, [inputNodeApplied, initialBlock, nodeAvailable, cacheLoaded, activeContractAddress, isDesktopOnchainMode]);
+    }, [initialBlock, nodeAvailable, cacheLoaded, sessionReady]);
 
     type RecurseBackward = (time: number) => Promise<void>;
     useEffect(() => {
         let recurseBackwardIntervalId: NodeJS.Timeout | undefined;
 
-        if (inputNodeApplied && scanningPastBlocks && initialBlock && initialBlockTimestamp && nodeAvailable && cacheLoaded) {
+        if (scanningPastBlocks && initialBlock && initialBlockTimestamp && nodeAvailable && cacheLoaded && sessionReady) {
             const timeNow = Math.floor(Date.now() / 1000);
             const ttl = timeNow + SCAN_PAST_POSTS_TTL;
             let cancelled = false;
 
             (async function recurseBackward(time: number) {
                 if (cancelled) return;
+
                 if (scanningPastBlocksRef.current && nodeAvailableRef.current && time < ttl) {
                     const recurseDirection = 'backward';
-                    const contentSource = inputFindingPastPostsRef.current === 'rpc' ? 'rpc' : 'indexer-api';
+                    const contentSource = findPostsWithRef.current === 'rpc' ? 'rpc' : 'indexer-api';
                     const contractAddress = pastContractAddressRef!.current;
                     const pendingBlock = pastBlockCapturedRef.current ? (partialPastBlockCapturedRef.current?.lastBlockHeight || pastBlockCapturedRef.current - 1) : initialBlock;
                     recurseBackwardIntervalId = setTimeout(postScannerFactory(recurseDirection, contentSource, recurseBackward, setPastBlockCaptured, pastBlockCapturedRef, contractAddress, pendingBlock), SCANNING_INTERVAL);
@@ -818,59 +792,332 @@ function App() {
 
             return () => {
                 cancelled = true;
-                if (recurseBackwardIntervalId) clearTimeout(recurseBackwardIntervalId);
+                clearInterval(recurseBackwardIntervalId);
             };
         } else {
             recurseBackwardIntervalId && clearInterval(recurseBackwardIntervalId);
         }
-    }, [inputNodeApplied, scanningPastBlocks, initialBlock, initialBlockTimestamp, nodeAvailable, cacheLoaded]);
+    }, [scanningPastBlocks, initialBlock, initialBlockTimestamp, nodeAvailable, cacheLoaded, sessionReady]);
 
-    const handleInputSendingTxsToggle = (event: React.ChangeEvent<HTMLInputElement>) => {
-        if (isDesktopOnchainMode) return;
-        setInputSendingTxs(event.target.value);
+    // A post's text and media are fetched when it's about to show, not when it's scanned: PendingPostContentComponent,
+    // standing in for them, asks for them here. That includes posts hidden when scanned, once unbanned or expired:
+    // hidden posts are skipped, and asked for again once they show. The requests of one render are fetched together,
+    // a batch at a time, in the background.
+    const postContentRequestedRef = useRef<Set<string>>(new Set());
+    const postContentQueueRef = useRef<string[]>([]);
+    const resolvingPostContentRef = useRef(false);
 
-        writeLocalStorage('makePostsWith', event.target.value);
+    const resolvePostContent = async () => {
+        try {
+            while (postContentQueueRef.current.length) {
+                const batch: Post[] = [];
 
-        if (event.target.value === 'rpc') {
-            setInputPostersAddress('');
-            setPostersAddressInvalid(false);
-            setRpcClient(inputNodeUrl, inputNodeKey, setNodeAvailable);
-        }
+                for (const postId of postContentQueueRef.current.splice(0, INDEXER_API_ITEMS_LIMIT)) {
+                    const post = postsRef.current[postId];
+                    if (postNeedsContent(post) && !getPostHiddenStatus(post)) {
+                        batch.push(post);
+                    } else {
+                        postContentRequestedRef.current.delete(postId);
+                    }
+                }
 
-        if (event.target.value === 'idena-app') {
-            if (postersAddress) {
-                setInputPostersAddress(postersAddress);
-                setPostersAddressInvalid(false);
-                writeLocalStorage('postersAddress', postersAddress);
-            } else {
-                setInputPostersAddress(zeroAddress);
-                setPostersAddress(zeroAddress);
-                setPostersAddressInvalid(true);
+                // Posts hidden or deleted when scanned have no content yet: their payload first.
+                await Promise.allSettled(batch.filter((post) => post.payloadPending).map(async (post) => {
+                    const contentPost = withPostContent(post, await fetchPostPayload(post));
+                    // Hidden or deleted meanwhile: its content isn't kept.
+                    if (!contentPost || getPostHiddenStatus(postsRef.current[post.postId])) return;
+                    postsRef.current[post.postId] = contentPost;
+                    addProfileMedia(contentPost);
+                    await cachePost(contentPost);
+                }));
+
+                const contentBatch = batch.map((post) => postsRef.current[post.postId]).filter((post) => !post.payloadPending);
+
+                const [settledTexts, settledMedia] = await Promise.all([
+                    Promise.allSettled(contentBatch.filter((post) => post.message && !post.messageResolved).map((post) => getMessage(post.postId, post.message, rpcClientRef.current!))),
+                    Promise.allSettled(contentBatch.filter((post) => post.media && !post.mediaResolved).map((post) => getPostMedia(post.postId, post.media, post.mediaType, rpcClientRef.current!))),
+                ]);
+                await resolveNewTextForPosts(settledTexts.flatMap((result) => result.status === 'fulfilled' ? [Promise.resolve(result.value)] : []), postsRef);
+                await resolveNewMediaForPosts(settledMedia.flatMap((result) => result.status === 'fulfilled' ? [Promise.resolve(result.value)] : []), postsRef);
+
+                for (const post of batch) {
+                    if (postNeedsContent(postsRef.current[post.postId])) {
+                        // The fetch failed: it can be asked for again after a while, not straight away on the next render.
+                        setTimeout(() => postContentRequestedRef.current.delete(post.postId), POLLING_INTERVAL);
+                    } else {
+                        postContentRequestedRef.current.delete(post.postId);
+                    }
+                }
+
+                if (batch.length) forceUpdate();
             }
+        } finally {
+            resolvingPostContentRef.current = false;
         }
     };
 
-    const handleInputFindingPastPostsToggle = (event: React.ChangeEvent<HTMLInputElement>) => {
-        setInputFindingPastPosts(event.target.value);
-        writeLocalStorage('findPostsWith', event.target.value);
+    const fetchPostPayload = (post: Post) => {
+        const expected = { txHash: post.txHash, contract: CONTRACT_ADDRESS.toLowerCase(), method: makePostMethod, sender: post.poster };
+        return findPostsWithRef.current === 'indexer-api'
+            ? getPayloadWithIndexerApiOrRpc(indexerApiUrlRef.current, rpcClientRef.current, expected)
+            : getPayloadWithRpc(rpcClientRef.current!, expected);
+    };
 
-        if (event.target.value === 'rpc') {
-            setIdenaIndexerApiUrl('');
+    // A transaction the account sent that the app has read (a message, post, tip or like), to read its public key from.
+    const findSentTxHash = (address: string) => {
+        const sender = address.toLowerCase();
+        return Object.values(messagesRef.current).find((message) => message.txHash && message.sender.toLowerCase() === sender)?.txHash
+            ?? Object.values(postsRef.current).find((post) => post.txHash && post.poster.toLowerCase() === sender)?.txHash
+            ?? Object.values(tipsRef.current).find((tip) => tip.txHash && tip.tipper.toLowerCase() === sender)?.txHash
+            ?? Object.values(postLikesRef.current).map((likes) => likes[sender]?.txHash).find(Boolean);
+    };
+
+    // The key private messages to an account are encrypted with: '' when it isn't found. sentTxHash: a transaction it
+    // sent, if known.
+    const lookUpPubkey = async (address: string, sentTxHash?: string) => findPostsWithRef.current === 'indexer-api'
+        ? getPubkeyWithIdenaIndexerApi(indexerApiUrlRef.current, address)
+        : getPubkeyWithRpc(rpcClientRef.current!, address, sentTxHash ?? findSentTxHash(address));
+
+    const addProfileMedia = (post: Post) => {
+        const profileActivity = profileActivityRef.current[post.poster] ?? defaultProfileActivity;
+        if (!post.media || profileActivity.media.includes(post.postId)) return;
+
+        const media = [...profileActivity.media, post.postId].sort((a, b) => (postsRef.current[b]?.timestamp ?? 0) - (postsRef.current[a]?.timestamp ?? 0));
+        profileActivityRef.current[post.poster] = { ...profileActivity, media };
+    };
+
+    const requestPostContent = (postId: string) => {
+        const post = postsRef.current[postId];
+
+        if (!rpcClientRef.current || postContentRequestedRef.current.has(postId) || !postNeedsContent(post) || getPostHiddenStatus(post)) {
+            return;
+        }
+
+        postContentRequestedRef.current.add(postId);
+        postContentQueueRef.current.push(postId);
+
+        // Started after the render's other requests are in, to fetch them together.
+        if (!resolvingPostContentRef.current) {
+            resolvingPostContentRef.current = true;
+            queueMicrotask(resolvePostContent);
+        }
+    };
+
+    // Moderation: the poster record of the account you're logged in with, whose stake can make it a moderator.
+    useEffect(() => {
+        const ownAddress = postersAddress.toLowerCase();
+        if (!moderationConfig || !cacheLoaded || !rpcClientRef.current || ownAddress === zeroAddress) return;
+
+        const posterPromise = getPosterPromise(ownAddress, postersRef, findPostsWithRef.current === 'indexer-api', rpcClientRef.current, indexerApiUrlRef);
+        if (posterPromise instanceof Promise) posterPromise.then(() => forceUpdate());
+    }, [postersAddress, cacheLoaded]);
+
+    // Moderation: poll the contract's new events and the current epoch, and re-render when the hidden content changes.
+    // With RPC, the block scanner applies new moderation transactions from their receipts, so the history stops being
+    // polled once it has caught up (MODERATION_RPC_HANDOVER_MS) and, from a node, been read to the end.
+    useEffect(() => {
+        if (!moderationConfig || !cacheLoaded) return;
+
+        let cancelled = false;
+        let pollTimeoutId: NodeJS.Timeout | undefined;
+        let rpcSince = 0;
+        let rpcCaughtUp = false;
+        // Whether the sync that caught up replayed a moderator's whole history: one who becomes a moderator after that
+        // needs it, so polling starts again.
+        let rpcCaughtUpAsModerator = false;
+
+        (async function poll() {
+            try {
+                if (findPostsWithRef.current !== 'rpc') {
+                    rpcSince = 0;
+                    rpcCaughtUp = false;
+                } else if (!rpcSince) {
+                    rpcSince = Date.now();
+                }
+                if (rpcCaughtUp && !rpcCaughtUpAsModerator && moderatorRoleRef.current) {
+                    rpcCaughtUp = false;
+                }
+
+                const syncHistory = !rpcSince || !rpcCaughtUp;
+                const syncStartedAt = Date.now();
+                const asModerator = !!moderatorRoleRef.current;
+                const [{ changed, error, complete }, epochChanged] = await Promise.all([
+                    syncHistory ? syncModerationHistory() : Promise.resolve({ changed: false, error: undefined, complete: true }),
+                    refreshModerationEpoch(rpcClientRef.current!),
+                ]);
+                if (rpcSince && syncHistory && !error && complete !== false && syncStartedAt - rpcSince >= MODERATION_RPC_HANDOVER_MS) {
+                    rpcCaughtUp = true;
+                    rpcCaughtUpAsModerator = asModerator;
+                }
+                const pruned = pruneConfirmedTransactions();
+                if (!cancelled && (changed || epochChanged || pruned)) {
+                    forceUpdate();
+                }
+
+                // Reports after the rest, a batch per poll: every report for moderators, your own for everyone else.
+                if (!cancelled && await syncModerationReports(indexerApiUrlRef.current, postersAddressRef.current, !!moderatorRoleRef.current)) {
+                    forceUpdate();
+                }
+            } catch (error) {
+                console.error(error);
+            } finally {
+                if (!cancelled) pollTimeoutId = setTimeout(poll, POLLING_INTERVAL);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            clearTimeout(pollTimeoutId);
+        };
+    }, [cacheLoaded]);
+
+    const applyIndexerApiUrl = (newIndexerApiUrl: string) => {
+        setIndexerApiUrl(newIndexerApiUrl);
+        localStorage.setItem('indexerApiUrl', newIndexerApiUrl);
+
+        (async function() {
+            const { result, error } = await getPastTxsWithIdenaIndexerApi(newIndexerApiUrl, CONTRACT_ADDRESS, 1);
+
+            if (!error && result?.length === 1 && result?.[0]?.contractAddress === CONTRACT_ADDRESS) {
+                setIdenaIndexerApiUrlInvalid(false);
+            } else {
+                setIdenaIndexerApiUrlInvalid(true);
+            }
+        })();
+    };
+
+    const handleInputFindPostsWithToggle = (value: string) => {
+        if (isDesktopOnchainMode) return;
+        if (scanningPastBlocks) {
+            alert('Cannot change while scanning past blocks. Please wait and try again.');
+            return;
+        }
+        setFindPostsWith(value);
+        localStorage.setItem('findPostsWith', value);
+
+        if (value === 'rpc') {
+            setIndexerApiUrl('');
             setIdenaIndexerApiUrlInvalid(false);
         }
 
-        if (event.target.value === 'indexer-api') {
+        if (value === 'indexer-api') {
             if (indexerApiUrl) {
-                setIdenaIndexerApiUrl(indexerApiUrl);
-                setPostersAddressInvalid(false);
-                writeLocalStorage('indexerApiUrl', indexerApiUrl);
+                setIndexerApiUrl(indexerApiUrl);
+                localStorage.setItem('indexerApiUrl', indexerApiUrl);
             } else {
-                setInputIdenaIndexerApiUrl(initIndexerApiUrl);
-                setIdenaIndexerApiUrl(initIndexerApiUrl);
+                setIndexerApiUrl(initIndexerApiUrl);
             }
 
             clearBlocksCapturedRange().then(() => navigate(0));
         }
+    };
+
+    // The contract is empty for a cached item the RPC scan found: blocks list transactions without their contracts,
+    // and a cached item needs none.
+    const getCapturedTransactionEntry = (transaction: EventTransaction | TransactionCached) => `${transaction.txHash}-${transaction.timestamp}-${transaction.contract ?? ''}`;
+    const readCapturedTransaction = (entry: string): PostFinderTransaction => {
+        const [ txHash, timestampStr, contract ] = entry.split('-');
+        return { txHash, timestamp: parseInt(timestampStr), contract: contract || undefined };
+    };
+
+    // Skips hidden or deleted posts and hidden public messages, so their content is never downloaded, and private
+    // messages without a key to read them. A payload that doesn't match its transaction (the indexer's, nor then the
+    // node's) is marked unavailable, to retry in a later session.
+    const fetchPayload = async (transaction: EventTransaction | TransactionCached, isContentSourceRpc: boolean) => {
+        if ((transaction as TransactionCached).cachedItem) return;
+
+        const eventTransaction = transaction as EventTransaction;
+        const { contract, method, events = [] } = eventTransaction;
+
+        if (preV7.isContract(contract) || !payloadMethods.includes(method)) return;
+
+        const event = findEvent(events, method);
+        const sender = lowerAddress(event?.args[0]);
+        if (!sender) return;
+
+        if (method === makePostMethod) {
+            const postId = readId(event?.args[1]);
+            if (!postId || deleteMarkersRef.current[getDeleteKey(postId, sender)] || getPostHiddenStatus(getModerationPreview(eventTransaction, sender, postId))) return;
+        } else if (method === sendPublicMessageMethod) {
+            if (getPostHiddenStatus(getModerationPreview(eventTransaction, sender))) {
+                eventTransaction.payloadUnavailable = true;
+                return;
+            }
+        } else if (!canUseMessages) {
+            return;
+        }
+
+        const expected = { txHash: eventTransaction.txHash, contract: contract!, method, sender };
+        const payloadArgs = isContentSourceRpc
+            ? await getPayloadWithRpc(rpcClientRef.current!, expected)
+            : await getPayloadWithIndexerApiOrRpc(indexerApiUrlRef.current, rpcClientRef.current, expected);
+
+        if (payloadArgs) {
+            eventTransaction.payloadArgs = payloadArgs;
+        } else {
+            eventTransaction.payloadUnavailable = true;
+        }
+    };
+
+    // Returns the like's post (getLikePost) when the action made one, and the like it superseded: the liker's like it
+    // replaced, or the action itself when it's a like older than the liker's latest action (scanning backward).
+    const applyLikeAction = (likeAction: LikeAction, isRecurseForward: boolean): { likePost?: Post, supersededLike?: LikeAction } => {
+        const postLikes = postLikesRef.current[likeAction.postId] ?? {};
+        const current = postLikes[likeAction.liker];
+
+        if (current?.txHash === likeAction.txHash) return {};
+        if (!isLaterLikeAction(current, likeAction, isRecurseForward)) return { supersededLike: likeAction.liked ? likeAction : undefined };
+
+        postLikesRef.current[likeAction.postId] = { ...postLikes, [likeAction.liker]: likeAction };
+
+        const profileActivity = { ...(profileActivityRef.current[likeAction.liker] ?? defaultProfileActivity) };
+
+        if (current?.liked) {
+            const currentLikePostId = getLikePost(current).postId;
+            delete postsRef.current[currentLikePostId];
+            profileActivity.likes = profileActivity.likes.filter((likePostId) => likePostId !== currentLikePostId);
+        }
+
+        let likePost: Post | undefined;
+
+        if (likeAction.liked) {
+            likePost = getLikePost(likeAction, postsRef.current[likeAction.postId]);
+            postsRef.current[likePost.postId] = likePost;
+            profileActivity.likes = isRecurseForward ? [likePost.postId, ...profileActivity.likes] : [...profileActivity.likes, likePost.postId];
+        }
+
+        profileActivityRef.current[likeAction.liker] = profileActivity;
+
+        return { likePost, supersededLike: current?.liked ? current : undefined };
+    };
+
+    const getPostLikes = (postId: string) => Object.values(postLikesRef.current[postId] ?? {})
+        .filter((likeAction) => likeAction.liked)
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .map((likeAction) => postsRef.current[getLikePost(likeAction).postId] ?? getLikePost(likeAction, postsRef.current[postId]));
+
+    const isPostLikedByYou = (postId: string) => !!postLikesRef.current[postId]?.[postersAddressRef.current.toLowerCase()]?.liked;
+
+    const applyDeleteMarker = async (deleteMarker: DeleteMarker) => {
+        deleteMarkersRef.current[getDeleteKey(deleteMarker.postId, deleteMarker.deleter)] = deleteMarker;
+
+        const post = postsRef.current[deleteMarker.postId];
+
+        if (post?.postId && !post.deleted && post.poster === deleteMarker.deleter) {
+            const deletedPost = getDeletedPost(post);
+            postsRef.current[post.postId] = deletedPost;
+            await cachePost(deletedPost);
+            forceUpdate();
+        }
+    };
+
+    const getCachedItemMethod = (txHash: string) => {
+        if (cachedPostsRef.current[txHash]) return makePostMethod;
+        if (cachedTipsRef.current[txHash]) return sendTipMethod;
+        if (cachedMessagesRef.current[txHash]) return sendMessageMethod;
+        if (cachedPublicMessagesRef.current[txHash]) return sendPublicMessageMethod;
+        if (cachedLikesRef.current[txHash]) return cachedLikesRef.current[txHash].liked ? likeMethod : unlikeMethod;
+        return deletePostMethod;
     };
 
     const postScannerFactory = (
@@ -882,7 +1129,6 @@ function App() {
         contractAddress: string,
         pendingBlock?: number,
     ) => {
-        const scanGeneration = scanGenerationRef.current;
         const isRecurseForward = recurseDirection === 'forward';
         const isContentSourceRpc = contentSource === 'rpc';
 
@@ -898,24 +1144,24 @@ function App() {
         };
 
         return async function postFinder() {
-            if (scanGeneration !== scanGenerationRef.current) return;
+            const address = postersAddressRef.current;
+            // The backward indexer scan advances its page cursor before fetching the page's details: kept to rewind it if they fail.
+            const pageCursor = isRecurseBackwardWithIndexerApi ? { contract: pastContractAddressRef.current, continuationToken: continuationTokenRef.current } : undefined;
+
             try {
 
-                let transactions: (PostFinderTransaction & { contractAddress?: string })[] = [];
+                let transactions: PostFinderTransaction[] = [];
 
                 let cachedEndBlockHeight;
 
                 if (isRecurseForwardWithRpcOnly || isRecurseBackwardWithRpcOnly) {
-                    const cachedRange = canUseCache() && isRecurseBackwardWithRpcOnly && await getBlocksCapturedRange(pendingBlock!);
+                    const cachedRange = isRecurseBackwardWithRpcOnly && await getBlocksCapturedRange(pendingBlock!);
                     if (cachedRange) {
                         cachedEndBlockHeight = cachedRange.end_block_height;
                         transactions = cachedRange.transactions
-                            .map(transaction => {
-                                const [ txHash, timestampStr ] = transaction.split('-');
-                                return { txHash, timestamp: parseInt(timestampStr) };
-                            })
+                            .map(readCapturedTransaction)
                             .filter((item) => item.timestamp < initialBlockTimestamp);
-                    } else if (canUseCache() && isRecurseBackwardWithRpcOnly && pendingBlock === initialBlock) {
+                    } else if (isRecurseBackwardWithRpcOnly && pendingBlock === initialBlock) {
                         // Note that recurse forward starts at the initial block. We also start recurse backward at initial block for the opportunity to capture a cached range (if existing).
                         throw 'no transactions';
                     } else {
@@ -933,29 +1179,18 @@ function App() {
                             setBlockCapturedRefState(pendingBlock!);
 
                             if (isRecurseBackwardWithRpcOnly) {
-                                if (getBlockByHeightResult.timestamp < breakingChanges.v5.timestamp) {
-                                    pastContractAddressRef!.current = contractAddress1;
-                                } else if (getBlockByHeightResult.timestamp < breakingChanges.v9.timestamp) {
-                                    pastContractAddressRef!.current = contractAddress2;
-                                } else if (getBlockByHeightResult.timestamp < breakingChanges.v10.timestamp) {
-                                    pastContractAddressRef!.current = contractAddress3;
-                                } else if (getBlockByHeightResult.timestamp < breakingChanges.v11.timestamp) {
-                                    pastContractAddressRef!.current = contractAddress4;
-                                } else if (getBlockByHeightResult.timestamp < breakingChanges.v12.timestamp) {
-                                    pastContractAddressRef!.current = contractAddress5;
-                                }
+                                pastContractAddressRef!.current = getContractAt(contracts, getBlockByHeightResult.timestamp) ?? pastContractAddressRef!.current;
                             }
                             throw 'no transactions';
                         }
 
-                        if (typeof getBlockByHeightResult.timestamp !== 'number') throw 'rpc unavailable';
-                        transactions = getBlockByHeightResult.transactions.map((txHash: string) => ({ txHash, timestamp: getBlockByHeightResult.timestamp as number, blockHeight: getBlockByHeightResult.height, contractAddress }));
+                        transactions = getBlockByHeightResult.transactions.map((txHash: string) => ({ txHash, timestamp: getBlockByHeightResult.timestamp, blockHeight: getBlockByHeightResult.height }));
                     }
                 } else if (isRecurseForwardWithIndexerApi) {
                     const { result: getBlockByHeightResult, error: getBlockByHeightError } = await getBlockAtWithIdenaIndexerApi(indexerApiUrl, pendingBlock!);
 
                     if (getBlockByHeightError && getBlockByHeightError?.message !== 'no data found') {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getBlockByHeightError);
                     }
 
                     if (getBlockByHeightError?.message === 'no data found') {
@@ -970,16 +1205,12 @@ function App() {
                     const { result: getblockTxsResult, error: getblockTxsError } = await getblockTxsWithIdenaIndexerApi(indexerApiUrl, pendingBlock!);
 
                     if (getblockTxsError) {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getblockTxsError);
                     }
 
                     transactions = getblockTxsResult
-                        ?.filter((transaction: any) => transaction.type === 'CallContract' && allMethods.includes(transaction.txReceipt?.method) && transaction.to === contractAddress && transaction.txReceipt?.success === true)
-                        .map((transaction: any) => {
-                            const timestamp = getTimestampFromIndexerApi(transaction.timestamp);
-                            if (typeof timestamp !== 'number') throw 'indexer api unavailable';
-                            return { txHash: transaction.hash, timestamp, blockHeight: pendingBlock, contractAddress };
-                        })
+                        ?.filter((transaction: any) => transaction.type === 'CallContract' && allContractMethods.includes(transaction.txReceipt?.method) && transaction.to?.toLowerCase() === CONTRACT_ADDRESS.toLowerCase() && transaction.txReceipt?.success === true)
+                        .map((transaction: any) => ({ txHash: transaction.hash, timestamp: getTimestampFromIndexerApi(transaction.timestamp), blockHeight: pendingBlock, contract: CONTRACT_ADDRESS.toLowerCase() }))
                     ?? [];
                 } else if (isRecurseBackwardWithIndexerApi) {
                     if (continuationTokenRef!.current === 'finished processing') {
@@ -987,7 +1218,7 @@ function App() {
                     }
 
                     const lastBlockHeight = partialPastBlockCapturedRef.current?.lastBlockHeight;
-                    const cachedRange = canUseCache() && lastBlockHeight ? await getBlocksCapturedRangeOverlapping(partialPastBlockCapturedRef.current?.lastBlockHeight) : undefined;
+                    const cachedRange = lastBlockHeight ? await getBlocksCapturedRangeOverlapping(partialPastBlockCapturedRef.current?.lastBlockHeight) : undefined;
                     let cachedRangeInvalidated = false;
 
                     if (cachedRange) {
@@ -1002,10 +1233,7 @@ function App() {
                             const rawTransactions = [ ...txsRemaining, ...continuationDetails.nextBlockTransactions ];
 
                             transactions = rawTransactions
-                                .map((item: string) => {
-                                    const [ txHash, timestampStr ] = item.split('-');
-                                    return { txHash, timestamp: parseInt(timestampStr), contractAddress: continuationDetails.contract };
-                                })
+                                .map(readCapturedTransaction)
                                 .filter((item) => item.timestamp < initialBlockTimestamp);
 
                             pastContractAddressRef!.current = continuationDetails.contract;
@@ -1014,45 +1242,25 @@ function App() {
                     }
 
                     if (!cachedRange || cachedRangeInvalidated) {
-                        const queriedContractAddress = pastContractAddressRef!.current;
-                        const { result, continuationToken, error } = await getPastTxsWithIdenaIndexerApi(indexerApiUrl, queriedContractAddress, INDEXER_API_ITEMS_LIMIT, continuationTokenRef!.current);
+                        const { result, continuationToken, error } = await getPastTxsWithIdenaIndexerApi(indexerApiUrl, pastContractAddressRef!.current, INDEXER_API_ITEMS_LIMIT, continuationTokenRef!.current);
 
                         if (error) {
-                            throw 'indexer api unavailable';
+                            throw toIndexerApiError(error);
                         }
 
-                        const filteredBalanceUpdates = result
-                            ? filterIndexerApiBalanceUpdates(result, allMethods).filter((transaction): transaction is PostFinderTransaction => typeof transaction.timestamp === 'number')
-                            : [];
+                        const filteredBalanceUpdates = result ? filterIndexerApiBalanceUpdates(result, allContractMethods, pastContractAddressRef!.current) : [];
 
                         transactions = filterTransactionsByCutoffTimestamp(
                             pastContractAddressRef!.current,
                             filteredBalanceUpdates,
-                            [
-                                { contract: contractAddressCurrent, timestamp: initialBlockTimestamp },
-                                { contract: contractAddress5, timestamp: breakingChanges.v12.timestamp },
-                                { contract: contractAddress4, timestamp: breakingChanges.v11.timestamp },
-                                { contract: contractAddress3, timestamp: breakingChanges.v10.timestamp },
-                                { contract: contractAddress2, timestamp: breakingChanges.v9.timestamp },
-                                { contract: contractAddress1, timestamp: breakingChanges.v5.timestamp },
-                            ],
-                        ).filter((transaction): transaction is PostFinderTransaction => typeof transaction.timestamp === 'number')
-                            .map((transaction) => ({ ...transaction, contractAddress: queriedContractAddress }));
+                            // Calls sent to a contract after it was replaced (from an older app) aren't shown.
+                            contracts.map(({ address, until }) => ({ contract: address, timestamp: Math.min(until, initialBlockTimestamp) })),
+                        );
 
                         if (continuationToken) {
                             continuationTokenRef!.current = continuationToken;
                         } else {
-                            const nextContract = getNextContract(
-                                pastContractAddressRef!.current,
-                                [
-                                    contractAddressCurrent,
-                                    contractAddress5,
-                                    contractAddress4,
-                                    contractAddress3,
-                                    contractAddress2,
-                                    contractAddress1,
-                                ]
-                            );
+                            const nextContract = getNextContract(pastContractAddressRef!.current, contracts.map(({ address }) => address));
 
                             if (nextContract) {
                                 pastContractAddressRef!.current = nextContract;
@@ -1068,120 +1276,149 @@ function App() {
                 }
 
                 const transactionsWithDetailsPromises = [];
+                // RPC, scanning forward: the block's moderation transactions, by their place in the block.
+                const moderationReceipts: { txHash: string, timestamp: number, events: { contract?: string, event: string, args?: string[] }[] }[] = [];
 
                 for (let index = 0; index < transactions.length; index++) {
                     const transaction = transactions[index];
 
-                    if (canUseCache() && cachedIgnoresRef.current[transaction.txHash]) {
+                    const cachedItem = cachedPostsRef.current[transaction.txHash]
+                        ?? cachedTipsRef.current[transaction.txHash]
+                        ?? cachedMessagesRef.current[transaction.txHash]
+                        ?? cachedPublicMessagesRef.current[transaction.txHash]
+                        ?? cachedLikesRef.current[transaction.txHash]
+                        ?? cachedDeletesRef.current[transaction.txHash];
+
+                    if (isIgnored(cachedIgnoresRef.current[transaction.txHash], address, sendMessageMethod)) {
                         continue;
-                    } else if (canUseCache() && cachedPostsRef.current[transaction.txHash]) {
-                        const cachedItem = cachedPostsRef.current[transaction.txHash];
-                        const item = {
+                    } else if (cachedItem) {
+                        const item: TransactionCached = {
                             txHash: cachedItem.txHash,
                             timestamp: cachedItem.timestamp,
-                            method: makePostMethod,
+                            method: getCachedItemMethod(transaction.txHash),
                             blockHeight: transaction.blockHeight,
-                            cachedItem,
-                        };
-                        transactionsWithDetailsPromises.push(item);
-                    } else if (canUseCache() && cachedTipsRef.current[transaction.txHash]) {
-                        const cachedItem = cachedTipsRef.current[transaction.txHash];
-                        const item = {
-                            txHash: cachedItem.txHash,
-                            timestamp: cachedItem.timestamp,
-                            method: sendTipMethod,
-                            blockHeight: transaction.blockHeight,
-                            cachedItem,
-                        };
-                        transactionsWithDetailsPromises.push(item);
-                    } else if (canUseCache() && cachedMessagesRef.current[transaction.txHash]) {
-                        const cachedItem = cachedMessagesRef.current[transaction.txHash];
-                        const item = {
-                            txHash: cachedItem.txHash,
-                            timestamp: cachedItem.timestamp,
-                            method: sendMessageMethod,
-                            blockHeight: transaction.blockHeight,
+                            contract: transaction.contract,
                             cachedItem,
                         };
                         transactionsWithDetailsPromises.push(item);
                     } else if (isContentSourceRpc) {
                         const promisedItem = rpcClientRef.current!('bcn_txReceipt', [transaction.txHash]).then(receipt => {
+                            if (!receipt.error && isRecurseForward && receipt.result?.success === true && isModerationContractCall(receipt.result.contract, receipt.result.method)) {
+                                moderationReceipts[index] = { txHash: transaction.txHash, timestamp: transaction.timestamp, events: receipt.result.events ?? [] };
+                                return;
+                            }
                             const conditional = (receipt.error && (() => { throw 'rpc unavailable'; })()) ||
                                 receipt.result &&
                                 receipt.result.success === true &&
                                 receipt.result.contract === contractAddress.toLowerCase() &&
-                                allMethods.includes(receipt.result.method);
+                                allContractMethods.includes(receipt.result.method);
                             if (!conditional) {
                                 return;
                             }
+                            const contract: string = receipt.result.contract;
+                            const events = preV7.isContract(contract)
+                                ? preV7.readRpcReceiptEvents(receipt.result.events)
+                                : { events: readRpcEvents(receipt.result.events, contract) };
                             return {
-                                eventArgs: receipt.result.events?.[0]?.args,
-                                eventArgs2nd: receipt.result.events?.[1]?.args,
+                                ...events,
                                 method: receipt.result.method,
+                                contract,
                                 txHash: transaction.txHash,
                                 timestamp: transaction.timestamp,
                                 blockHeight: transaction.blockHeight,
-                                contractAddress: transaction.contractAddress ?? contractAddress,
                             };
                         });
                         transactionsWithDetailsPromises.push(promisedItem);
                     } else {
                         const promisedItem = getTxEventsWithIdenaIndexerApi(indexerApiUrl, transaction.txHash, 10).then(receipt => {
-                            const conditional = (receipt.error && (() => { throw 'indexer api unavailable'; })()) || receipt.result;
+                            const conditional = (receipt.error && (() => { throw toIndexerApiError(receipt.error); })()) || receipt.result;
                             if (!conditional) {
                                 return;
                             }
-                            return {
-                                eventArgs: receipt.result?.[0]?.data,
-                                eventArgs2nd: receipt.result?.[1]?.data,
-                                method: receipt.result?.[0]?.eventName,
+                            if (preV7.isContract(transaction.contract)) {
+                                return {
+                                    ...preV7.readIndexerReceipt(receipt.result),
+                                    contract: transaction.contract,
+                                    txHash: transaction.txHash,
+                                    timestamp: transaction.timestamp,
+                                    blockHeight: transaction.blockHeight,
+                                };
+                            }
+                            const events = readIndexerEvents(receipt.result);
+                            const method = events.find((event) => allContractMethods.includes(event.event))?.event;
+                            return method && {
+                                events,
+                                method,
+                                contract: transaction.contract,
                                 txHash: transaction.txHash,
                                 timestamp: transaction.timestamp,
                                 blockHeight: transaction.blockHeight,
-                                contractAddress: transaction.contractAddress ?? contractAddress,
                             };
                         });
                         transactionsWithDetailsPromises.push(promisedItem);
                     }
                 }
 
-                const transactionsWithDetails: (EventTransaction | TransactionCached)[] = (await Promise.all(transactionsWithDetailsPromises)).filter(item => !!item);
-                if (scanGeneration !== scanGenerationRef.current) return;
+                // Contract v7's calls before the app started using it aren't shown.
+                const transactionsWithDetails: (EventTransaction | TransactionCached)[] = (await Promise.all(transactionsWithDetailsPromises))
+                    .filter(item => !!item)
+                    .filter(item => !(item.contract === CONTRACT_ADDRESS.toLowerCase() && item.timestamp < CONTRACT_FROM));
+
+                // Applied before the block's posts, so a post by an account banned in the same block isn't fetched.
+                let moderationChanged = false;
+                for (const moderationReceipt of moderationReceipts) {
+                    if (moderationReceipt && applyScannedTransaction(moderationReceipt.txHash, moderationReceipt.timestamp, moderationReceipt.events)) {
+                        moderationChanged = true;
+                    }
+                }
+                if (moderationChanged) forceUpdate();
+
+                await Promise.all(transactionsWithDetails.map((transaction) => fetchPayload(transaction, isContentSourceRpc)));
 
                 const newLatestPosts: string[] = [];
+                // Posts whose latest activity this step changed, to move in the Latest activity feed.
+                const changedActivityPostIds = new Set<string>();
+                // Posts and tips this step added, to merge into the Activity feed.
+                const newActivityKeys: string[] = [];
 
-                const posterPromises = [];
+                const posterPromises: Promise<Poster | undefined>[] = [];
                 const messagePromises = [];
-                const mediaPromises = [];
+                const mediaPromises: PostMediaPromise[] = [];
 
-                let transactionsAccepted: (EventTransaction | TransactionCached)[] = [];
+                const transactionsAccepted: (EventTransaction | TransactionCached)[] = [];
+                const messageTransactions: (EventTransaction | TransactionCached)[] = [];
 
                 for (let index = 0; index < transactionsWithDetails.length; index++) {
                     const transaction = transactionsWithDetails[index];
                     const cachedTx = (transaction as TransactionCached).cachedItem;
 
+                    const isPreV7 = !cachedTx && preV7.isContract(transaction.contract);
+
                     if ([sendTipMethod].includes(transaction.method)) {
 
-                        const { newTip, continued } = cachedTx ? { newTip: (cachedTx as Tip) } : await processTip(transaction as EventTransaction, tipsRef, canUseCache());
+                        const { newTip, continued: tipContinued } = cachedTx
+                            ? { newTip: (cachedTx as Tip) }
+                            : isPreV7 ? await preV7.processTip(transaction as EventTransaction, tipsRef) : await processTip(transaction as EventTransaction, tipsRef);
+
+                        const continued = newTip && tipsRef.current[newTip.txHash] ? 'already-captured' : tipContinued;
 
                         if (continued) {
                             if (continued === 'already-captured') {
-                                transactionsAccepted = [ ...transactionsAccepted, transaction ];
+                                transactionsAccepted.push(transaction);
                             } else {
-                                if (canUseCache()) await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
+                                await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
                             }
                             continue;
                         }
 
-                        transactionsAccepted = [ ...transactionsAccepted, transaction ];
+                        transactionsAccepted.push(transaction);
 
                         const posterPromise = getPosterPromise(
                             newTip!.tipper,
                             postersRef,
-                            inputFindingPastPostsRef.current === 'indexer-api',
+                            findPostsWithRef.current === 'indexer-api',
                             rpcClientRef.current!,
                             indexerApiUrlRef,
-                            canUseCache(),
                         );
 
                         const existingPostTips = postTipsRef.current[newTip!.postId];
@@ -1192,17 +1429,17 @@ function App() {
                             tips: isRecurseForward ? [ newTip!.txHash, ...(existingPostTips?.tips ?? []) ] : [ ...(existingPostTips?.tips ?? []), newTip!.txHash ],
                         };
 
-                        tipsRef.current = { ...tipsRef.current, [newTip!.txHash]: newTip! };
-                        postTipsRef.current = { ...postTipsRef.current, [newTip!.postId]: updatedPostTips! };
+                        tipsRef.current[newTip!.txHash] = newTip!;
+                        postTipsRef.current[newTip!.postId] = updatedPostTips;
+                        newActivityKeys.push(getTipActivityKey(newTip!.txHash));
 
-                        posterPromise && posterPromises.push(posterPromise);
+                        if (posterPromise instanceof Promise) posterPromises.push(posterPromise);
 
                         // transient Post representation of a Tip
                         const newPost = {
                             postId: newTip!.txHash,
                             replyToPostId: newTip!.postId,
                             timestamp: newTip!.timestamp,
-                            contractAddress: 'contractAddress' in transaction ? transaction.contractAddress : contractAddress,
                         } as Post;
 
                         const newPostLatestActivity = getNewPostLatestActivity(
@@ -1212,71 +1449,135 @@ function App() {
                             postLatestActivityRef,
                         );
 
-                        postLatestActivityRef.current = { ...postLatestActivityRef.current, ...newPostLatestActivity };
+                        Object.assign(postLatestActivityRef.current, newPostLatestActivity);
+                        Object.keys(newPostLatestActivity).forEach((postId) => changedActivityPostIds.add(postId));
 
                         const profileActivity = { ...(profileActivityRef.current[newTip!.tipper] ?? defaultProfileActivity) };
                         profileActivity.tips = isRecurseForward ? [`${newTip!.postId}|${newTip!.txHash}`, ...profileActivity.tips] : [...profileActivity.tips, `${newTip!.postId}|${newTip!.txHash}`];
                         profileActivityRef.current[newTip!.tipper] = profileActivity;
 
-                        if (postsRef.current[newTip!.postId!]?.poster === postersAddress.toLowerCase()) {
-                            const activity: PostActivityItem = { timestamp: newTip!.timestamp, postId: newTip!.postId, type: 'tip', read: !isRecurseForward, tipTxHash: newTip!.txHash };
-                            if (await addPostActivity(activity, postersAddress) && isRecurseForward) setUnreadPostActivities(count => count + 1);
+                        if (postsRef.current[newTip!.postId!]?.poster === address.toLowerCase()) {
+                            const newNotification: NotificationItem = { timestamp: newTip!.timestamp, postId: newTip!.postId, type: 'tip', read: false, tipTxHash: newTip!.txHash };
+                            const added = await addNotification(newNotification, address);
+                            if (added) setUnreadNotifications(current => current + 1);
                         }
 
                         continue;
                     }
 
-                    if ([sendMessageMethod].includes(transaction.method)) {
-                        if (transaction.timestamp > breakingChanges.v12.timestamp) {
-                            if (isRecurseForward) {
-                                latestMessagesForwardQueueRef.current = [ ...latestMessagesForwardQueueRef.current, transaction ];
-                            } else {
-                                latestMessagesBackwardQueueRef.current = [ ...latestMessagesBackwardQueueRef.current, transaction ];
-                            }
-                        } else {
-                            if (canUseCache()) await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
+                    if ([likeMethod, unlikeMethod].includes(transaction.method)) {
+                        const { likeAction } = cachedTx ? { likeAction: cachedTx as LikeAction } : await processLike(transaction as EventTransaction);
+
+                        if (!likeAction) {
+                            await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
+                            continue;
                         }
 
-                        transactionsAccepted = [ ...transactionsAccepted, transaction ];
+                        transactionsAccepted.push(transaction);
+
+                        const { likePost, supersededLike } = applyLikeAction(likeAction, isRecurseForward);
+
+                        if (supersededLike) {
+                            await removeNotification(getLikeNotificationKey(supersededLike), address);
+                        }
+
+                        if (likePost) {
+                            newActivityKeys.push(getPostActivityKey(likePost.postId));
+
+                            // Scanning backward, the liked post usually isn't loaded yet: it notifies when it is.
+                            const likeNotification = getLikeNotification(likeAction, postsRef.current[likeAction.postId], address);
+                            if (likeNotification && await addNotification(likeNotification, address)) {
+                                setUnreadNotifications(current => current + 1);
+                            }
+
+                            const newPostLatestActivity = getNewPostLatestActivity(isRecurseForward, likePost, postsRef, postLatestActivityRef);
+                            Object.assign(postLatestActivityRef.current, newPostLatestActivity);
+                            Object.keys(newPostLatestActivity).forEach((postId) => changedActivityPostIds.add(postId));
+
+                            const posterPromise = getPosterPromise(likePost.poster, postersRef, findPostsWithRef.current === 'indexer-api', rpcClientRef.current!, indexerApiUrlRef);
+                            if (posterPromise instanceof Promise) posterPromises.push(posterPromise);
+                        }
+
+                        continue;
+                    }
+
+                    if (transaction.method === deletePostMethod) {
+                        const { deleteMarker } = cachedTx ? { deleteMarker: cachedTx as DeleteMarker } : await processDelete(transaction as EventTransaction);
+
+                        if (!deleteMarker) {
+                            await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
+                            continue;
+                        }
+
+                        transactionsAccepted.push(transaction);
+                        await applyDeleteMarker(deleteMarker);
+
+                        continue;
+                    }
+
+                    if (messageMethods.includes(transaction.method)) {
+                        if (isPreV7 && !preV7.isMessageReadable(transaction)) {
+                            await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: MESSAGE_BEFORE_CONTRACT_V6 });
+                        } else {
+                            messageTransactions.push(transaction);
+                        }
+
+                        transactionsAccepted.push(transaction);
 
                         continue;
                     }
 
                     const {
-                        newPost,
-                        continued,
-                    } = cachedTx ? { newPost: (cachedTx as Post) } : await getNewPost(
+                        newPost: scannedPost,
+                        continued: postContinued,
+                    } = cachedTx ? { newPost: (cachedTx as Post) } : isPreV7 ? await preV7.getNewPost(
                         transaction as EventTransaction,
                         thisChannelId,
                         discussPrefix,
                         postsRef,
-                        canUseCache(),
+                    ) : await getNewPost(
+                        transaction as EventTransaction,
+                        thisChannelId,
+                        discussPrefix,
+                        postsRef,
                     );
 
+                    const continued = scannedPost && postsRef.current[scannedPost.postId] ? 'already-captured' : postContinued;
+
                     if (continued) {
-                        if (continued === 'already-captured') {
-                            transactionsAccepted = [ ...transactionsAccepted, transaction ];
+                        if (continued === 'already-captured' || continued === 'unavailable') {
+                            transactionsAccepted.push(transaction);
                         } else {
-                            if (canUseCache()) await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
+                            await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance' });
                         }
                         continue;
                     }
 
-                    transactionsAccepted = [ ...transactionsAccepted, transaction ];
+                    transactionsAccepted.push(transaction);
 
-                    const messagePromise = newPost!.message && !newPost!.messageResolved && getMessage(newPost!.postId, newPost!.message, rpcClientRef.current!);
-                    const mediaPromise = newPost!.media && !newPost!.mediaResolved && getMedia(newPost!.postId, newPost!.media, rpcClientRef.current!);
+                    // Its delete can come first: scanning backward, or in an earlier session.
+                    let newPost = scannedPost;
+                    if (!newPost!.deleted && deleteMarkersRef.current[getDeleteKey(newPost!.postId, newPost!.poster)]) {
+                        newPost = getDeletedPost(newPost!);
+                        await cachePost(newPost);
+                    }
+
+                    // Hidden posts' text and media aren't fetched, so viewers' browsers don't download or keep them. Text and
+                    // media stored on IPFS are fetched when the post is about to show (requestPostContent): only inline ones
+                    // here, which need no download.
+                    const postHidden = !!getPostHiddenStatus(newPost!);
+                    const messagePromise = !postHidden && newPost!.message && !newPost!.messageResolved && !isPostTextOnIpfs(newPost!) && getMessage(newPost!.postId, newPost!.message, rpcClientRef.current!);
+                    const mediaPromise = !postHidden && newPost!.media && !newPost!.mediaResolved && !isPostMediaOnIpfs(newPost!) && getPostMedia(newPost!.postId, newPost!.media, newPost!.mediaType, rpcClientRef.current!);
 
                     const posterPromise = getPosterPromise(
                         newPost!.poster,
                         postersRef,
-                        inputFindingPastPostsRef.current === 'indexer-api',
+                        findPostsWithRef.current === 'indexer-api',
                         rpcClientRef.current!,
                         indexerApiUrlRef,
-                        canUseCache(),
                     );
 
-                    posterPromise && posterPromises.push(posterPromise);
+                    if (posterPromise instanceof Promise) posterPromises.push(posterPromise);
                     messagePromise && messagePromises.push(messagePromise);
                     mediaPromise && mediaPromises.push(mediaPromise);
 
@@ -1284,14 +1585,17 @@ function App() {
                         newLatestPosts.push(newPost!.postId);
                     }
 
-                    const newPostLatestActivity = getNewPostLatestActivity(
-                        isRecurseForward,
-                        newPost!,
-                        postsRef,
-                        postLatestActivityRef,
-                    );
+                    if (!postHidden || newPost!.postLevel === 'Post') {
+                        const newPostLatestActivity = getNewPostLatestActivity(
+                            isRecurseForward,
+                            newPost!,
+                            postsRef,
+                            postLatestActivityRef,
+                        );
 
-                    postLatestActivityRef.current = { ...postLatestActivityRef.current, ...newPostLatestActivity };
+                        Object.assign(postLatestActivityRef.current, newPostLatestActivity);
+                        Object.keys(newPostLatestActivity).forEach((postId) => changedActivityPostIds.add(postId));
+                    }
 
                     const newPosts = { [newPost!.postId]: newPost as Post };
 
@@ -1308,7 +1612,7 @@ function App() {
                         const orphaned = !discussionPost || discussionPost.orphaned;
 
                         const channelId = discussPrefix + discussionPostId;
-                        postsRef.current = { ...postsRef.current, [channelId]: { orphaned } as Post };
+                        postsRef.current[channelId] = { orphaned } as Post;
 
                         const replyToPost = postsRef.current[channelId];
 
@@ -1328,6 +1632,7 @@ function App() {
                         if (!isObjectEmpty(newForwardOrphanedReplyPosts) || !isObjectEmpty(newBackwardOrphanedReplyPosts)) {
                             newPost!.orphaned = true;
                         }
+
                     } else {
                         const replyToPost = postsRef.current[newPost!.replyToPostId];
 
@@ -1373,11 +1678,13 @@ function App() {
                         );
                     }
 
-                    postsRef.current = { ...postsRef.current, ...updatedDeorphanedPosts, ...newPosts };
-                    replyPostsTreeRef.current = { ...replyPostsTreeRef.current, ...newReplyPosts };
-                    deOrphanedReplyPostsTreeRef.current = { ...deOrphanedReplyPostsTreeRef.current, ...newDeOrphanedReplyPosts };
-                    forwardOrphanedReplyPostsTreeRef.current = { ...forwardOrphanedReplyPostsTreeRef.current, ...newForwardOrphanedReplyPosts };
-                    backwardOrphanedReplyPostsTreeRef.current = { ...backwardOrphanedReplyPostsTreeRef.current, ...newBackwardOrphanedReplyPosts };
+                    Object.assign(postsRef.current, updatedDeorphanedPosts, newPosts);
+                    notePostTxHash(newPost!);
+                    newActivityKeys.push(getPostActivityKey(newPost!.postId));
+                    Object.assign(replyPostsTreeRef.current, newReplyPosts);
+                    Object.assign(deOrphanedReplyPostsTreeRef.current, newDeOrphanedReplyPosts);
+                    Object.assign(forwardOrphanedReplyPostsTreeRef.current, newForwardOrphanedReplyPosts);
+                    Object.assign(backwardOrphanedReplyPostsTreeRef.current, newBackwardOrphanedReplyPosts);
 
                     const profileActivity = { ...(profileActivityRef.current[newPost!.poster] ?? defaultProfileActivity) };
                     if (newPost!.isLike) {
@@ -1398,9 +1705,9 @@ function App() {
                     profileActivityRef.current[newPost!.poster] = profileActivity;
 
 
-                    let newPostActivities: PostActivityItem[] = [];
+                    let newNotifications: NotificationItem[] = [];
 
-                    if (newPost!.poster === postersAddress.toLowerCase()) {
+                    if (newPost!.poster === address.toLowerCase()) {
                         const postTips = postTipsRef.current[newPost!.postId];
 
                         if (postTips) {
@@ -1408,47 +1715,73 @@ function App() {
 
                             for (let index = 0; index < tips.length; index++) {
                                 const tip = tipsRef.current[tips[index]];
-                                newPostActivities = [ ...newPostActivities, { timestamp: tip.timestamp, postId: tip.postId, type: 'tip', read: false, tipTxHash: tip.txHash } ];
+                                newNotifications = [ ...newNotifications, { timestamp: tip.timestamp, postId: tip.postId, type: 'tip', read: false, tipTxHash: tip.txHash } ];
                             }
+                        }
+
+                        // likes scanned before the post (scanning backward)
+                        const likeActions = Object.values(postLikesRef.current[newPost!.postId] ?? {});
+
+                        for (let index = 0; index < likeActions.length; index++) {
+                            const likeNotification = getLikeNotification(likeActions[index], newPost!, address);
+                            newNotifications = likeNotification ? [ ...newNotifications, likeNotification ] : newNotifications;
                         }
                     }
 
                     if (!newPost!.orphaned) {
-                        newPostActivities = [ ...newPostActivities, ...getPostActivities(newPost!, postersAddress, postsRef) ];
+                        newNotifications = [ ...newNotifications, ...getNotifications(newPost!, address, postsRef) ];
                     }
 
                     const updatedDeorphanedPostsArray = Object.keys(updatedDeorphanedPosts);
                     for (let index = 0; index < updatedDeorphanedPostsArray.length; index++) {
                         const post = updatedDeorphanedPosts[updatedDeorphanedPostsArray[index]];
-                        newPostActivities = post ? [ ...newPostActivities, ...getPostActivities(post, postersAddress, postsRef) ] : newPostActivities;
+                        newNotifications = post ? [ ...newNotifications, ...getNotifications(post, address, postsRef) ] : newNotifications;
                     }
 
-                    for (const activity of newPostActivities) {
-                        if (await addPostActivity({ ...activity, read: !isRecurseForward }, postersAddress) && isRecurseForward) {
-                            setUnreadPostActivities(count => count + 1);
-                        }
+                    newNotifications = newNotifications.filter((notification) => {
+                        const activityPost = postsRef.current[notification.postId];
+                        return notification.type === 'tip' || !activityPost || !getPostHiddenStatus(activityPost);
+                    });
+
+                    for (let index = 0; index < newNotifications.length; index++) {
+                        const added = await addNotification(newNotifications[index], address);
+                        if (added) setUnreadNotifications(current => current + 1);
                     }
                 }
 
-                await Promise.all(posterPromises);
-                await resolveNewTextForPosts(messagePromises, postsRef, canUseCache());
-                await resolveNewMediaForPosts(mediaPromises, postsRef, canUseCache());
-                if (scanGeneration !== scanGenerationRef.current) return;
+                // Posts show before their posters' details (name, picture, identity), which are looked up in the background
+                // and drawn when they arrive: a new poster's profile picture comes from IPFS, which can be slow. A lookup
+                // that fails is tried again on the poster's next post.
+                if (posterPromises.length) {
+                    Promise.allSettled(posterPromises).then(() => forceUpdate());
+                }
 
-                setLatestPosts((currentLatestPosts) => {
-                    const latestPostsUpdated = isRecurseForward ? [...newLatestPosts!, ...currentLatestPosts] : [...currentLatestPosts, ...newLatestPosts!];
+                await resolveNewTextForPosts(messagePromises, postsRef);
+                await resolveNewMediaForPosts(mediaPromises, postsRef);
 
-                    setLatestActivity(() => {
-                        const latestActivityUpdated = latestPostsUpdated
-                            .map((postId) => ({ postId, timestamp: postLatestActivityRef.current[postId] }))
-                            .sort((a, b) => b.timestamp - a.timestamp)
-                            .map((post) => post.postId);
+                if (newLatestPosts.length) {
+                    latestPostsRef.current = isRecurseForward ? [...newLatestPosts, ...latestPostsRef.current] : [...latestPostsRef.current, ...newLatestPosts];
+                    setLatestPosts(latestPostsRef.current);
+                }
 
-                        return latestActivityUpdated;
-                    });
+                const latestActivityUpdated = mergeLatestActivity(latestActivityRef.current, newLatestPosts, changedActivityPostIds, postLatestActivityRef.current, isRecurseForward);
 
-                    return latestPostsUpdated;
-                });
+                if (latestActivityUpdated !== latestActivityRef.current) {
+                    latestActivityRef.current = latestActivityUpdated;
+                    setLatestActivity(latestActivityUpdated);
+                }
+
+                const activityFeedUpdated = mergeActivityFeed(activityFeedRef.current, newActivityKeys, postsRef.current, tipsRef.current, isRecurseForward);
+
+                if (activityFeedUpdated !== activityFeedRef.current) {
+                    activityFeedRef.current = activityFeedUpdated;
+                    setActivityFeed(activityFeedUpdated);
+                }
+
+                // After the step's posts show, before its blocks count as scanned.
+                if (messageTransactions.length) {
+                    await processMessages(messageTransactions, isRecurseForward, address);
+                }
 
                 const lastValidTransaction = transactionsAccepted[transactionsAccepted.length - 1];
                 let lastBlockHeight;
@@ -1465,7 +1798,7 @@ function App() {
                     if (!getTxError && getTxResult) {
                         lastBlockHeight = getTxResult.blockHeight;
                     } else {
-                        throw 'indexer api unavailable';
+                        throw toIndexerApiError(getTxError);
                     }
 
                     partialPastBlockCapturedRef.current = { lastBlockHeight, lastValidTxHash: lastValidTransaction.txHash };
@@ -1486,11 +1819,11 @@ function App() {
 
                     const firstBlockCaptured = initialBlock - 1;
                     if (endBlock <= firstBlockCaptured) {
-                        const filterFn = (tx: EventTransaction | TransactionCached) => `${tx.txHash}-${tx.timestamp}}`;
+                        const filterFn = getCapturedTransactionEntry;
                         const transactionTxHashArray = filteredTransactionsAccepted.map(filterFn);
                         const nextBlockTransactionTxHashArray = filteredTransactionsNextBlock.map(filterFn);
                         const indexerApiContinuationDetails = isRecurseBackwardWithIndexerApi ? { nextBlockTransactions: nextBlockTransactionTxHashArray, contract: pastContractAddressRef.current, continuationToken: continuationTokenRef.current } : undefined;
-                        if (canUseCache()) await addBlocksCapturedRange(firstBlockCaptured, endBlock, transactionTxHashArray, indexerApiContinuationDetails);
+                        await addBlocksCapturedRange(firstBlockCaptured, endBlock, transactionTxHashArray, indexerApiContinuationDetails);
                     }
                 }
 
@@ -1499,15 +1832,19 @@ function App() {
                 }
 
                 if (isRecurseForward) {
-                    const transactionTxHashArray = transactionsAccepted.map((transaction) => `${transaction.txHash}-${transaction.timestamp}`);
-                    if (canUseCache()) await addBlocksCapturedRange(pendingBlock!, pendingBlock! - 1, transactionTxHashArray);
+                    const transactionTxHashArray = transactionsAccepted.map(getCapturedTransactionEntry);
+                    await addBlocksCapturedRange(pendingBlock!, pendingBlock! - 1, transactionTxHashArray);
                     (recurse as RecurseForward)();
                 } else {
                     (recurse as RecurseBackward)(Math.floor(Date.now() / 1000));
                 }
             } catch(error) {
-                if (scanGeneration !== scanGenerationRef.current) return;
                 console.error(error);
+                if (pageCursor && (error === 'indexer api rate limited' || error === 'indexer api unavailable')) {
+                    // Refetch the same page next time instead of skipping it (already captured items are recognised).
+                    pastContractAddressRef.current = pageCursor.contract;
+                    continuationTokenRef.current = pageCursor.continuationToken;
+                }
                 if (error === 'no block') {
                     if (isRecurseForward) {
                         (recurse as RecurseForward)();
@@ -1516,7 +1853,7 @@ function App() {
                     }
                 } else if (error === 'no transactions') {
                     if (isRecurseForward) {
-                        if (canUseCache()) await addBlocksCapturedRange(pendingBlock!, pendingBlock! - 1, []);
+                        await addBlocksCapturedRange(pendingBlock!, pendingBlock! - 1, []);
                         (recurse as RecurseForward)();
                     } else {
                         (recurse as RecurseBackward)(Math.floor(Date.now() / 1000));
@@ -1527,6 +1864,14 @@ function App() {
                 } else if (error === 'rpc unavailable') {
                     setScanningPastBlocks(false);
                     setNodeAvailable(false);
+                } else if (error === 'indexer api rate limited') {
+                    // Still refused after fetchIndexerApi's retries: carry on, the next step waits out the indexer pause. The
+                    // backward scan has used up its time by then, so its TTL check ends it the normal way.
+                    if (isRecurseForward) {
+                        (recurse as RecurseForward)();
+                    } else {
+                        (recurse as RecurseBackward)(Math.floor(Date.now() / 1000));
+                    }
                 } else if (error === 'indexer api unavailable') {
                     setScanningPastBlocks(false);
                     setIdenaIndexerApiUrlInvalid(true);
@@ -1537,403 +1882,388 @@ function App() {
         };
     };
 
-    type RecurseForwardMessages = () => Promise<void>;
-    useEffect(() => {
-        const canProcessMessages = !credentialsInvalid;
-
-        let recurseForwardIntervalId: NodeJS.Timeout | undefined;
-
-        if (inputNodeApplied && initialBlock && nodeAvailable && canProcessMessages) {
-            let cancelled = false;
-            (async function recurseForwardMessages() {
-                if (!cancelled && nodeAvailableRef.current) {
-                    const recurseDirection = 'forward';
-                    recurseForwardIntervalId = setTimeout(messagesProcessorFactory(recurseDirection, recurseForwardMessages, latestMessagesForwardQueueRef), POLLING_INTERVAL);
-                }
-            } as RecurseForwardMessages)();
-
-            return () => {
-                cancelled = true;
-                if (recurseForwardIntervalId) clearTimeout(recurseForwardIntervalId);
-            };
-        } else {
-            recurseForwardIntervalId && clearInterval(recurseForwardIntervalId);
-        }
-    }, [inputNodeApplied, initialBlock, nodeAvailable, credentialsInvalid]);
-
-    type RecurseBackwardMessages = () => Promise<void>;
-    useEffect(() => {
-        const canProcessMessages = !credentialsInvalid;
-
-        let recurseBackwardIntervalId: NodeJS.Timeout | undefined;
-
-        if (inputNodeApplied && initialBlock && nodeAvailable && canProcessMessages && messagesCacheLoaded) {
-            let cancelled = false;
-            (async function recurseBackwardMessages() {
-                if (!cancelled && nodeAvailableRef.current && (scanningPastBlocks || latestMessagesBackwardQueueRef.current.length)) {
-                    const recurseDirection = 'backward';
-                    recurseBackwardIntervalId = setTimeout(messagesProcessorFactory(recurseDirection, recurseBackwardMessages, latestMessagesBackwardQueueRef), SCANNING_INTERVAL_MESSAGES);
-                }
-            } as RecurseBackwardMessages)();
-
-            return () => {
-                cancelled = true;
-                if (recurseBackwardIntervalId) clearTimeout(recurseBackwardIntervalId);
-            };
-        } else {
-            recurseBackwardIntervalId && clearInterval(recurseBackwardIntervalId);
-        }
-    }, [inputNodeApplied, initialBlock, nodeAvailable, credentialsInvalid, scanningPastBlocks, messagesCacheLoaded]);
-
-    const messagesProcessorFactory = (
-        recurseDirection: string,
-        recurse: RecurseForwardMessages | RecurseBackwardMessages,
-        latestMessagesQueueRef: React.RefObject<(EventTransaction | TransactionCached)[]>,
+    // Decodes the messages a scan step found and files them into conversations, in the step's direction. A message that
+    // fails is skipped, not retried, and errors never reach the scanner.
+    const processMessages = async (
+        transactions: (EventTransaction | TransactionCached)[],
+        isRecurseForward: boolean,
+        address: string,
     ) => {
-        const scanGeneration = scanGenerationRef.current;
-        const isRecurseForward = recurseDirection === 'forward';
+        try {
+            const ownAddress = address.toLowerCase();
+            const posterPromises = [];
+            const messagePromises: MessagePromise[] = [];
+            const mediaPromises: MediaPromise[] = [];
+            const newMessages: Message[] = [];
 
-        return async function messageProcessor() {
-            if (scanGeneration !== scanGenerationRef.current) return;
+            let reader: MessageReader | undefined;
+            if (canUseMessages && !hostMessageCryptoEnabled) {
+                try {
+                    reader = { address: ownAddress, privateKey: hexToUint8Array(await unlockKey()) };
+                } catch (error) {
+                    console.error(error);
+                }
+            }
 
-            try {
-                const posterPromises = [];
-                const messagePromises = [];
-                const mediaPromises = [];
-                const newMessages = [];
+            for (const transaction of transactions) {
+                const cachedTx = (transaction as TransactionCached).cachedItem as Message | undefined;
+                const isPreV7 = !cachedTx && preV7.isContract(transaction.contract);
+                const isPublic = cachedTx ? cachedTx.kind === 'public' : transaction.method === sendPublicMessageMethod;
 
-                while (latestMessagesQueueRef.current.length) {
-                    const firstMessage = latestMessagesQueueRef.current.shift();
-                    const cachedTx = (firstMessage as TransactionCached).cachedItem;
+                if (!reader && !hostMessageCryptoEnabled && !isPublic) continue;
 
-                    const { newMessage, continued, messagePromise: processedMessagePromise } = cachedTx ? { newMessage: (cachedTx as Message), messagePromise: undefined } : await processMessage(
-                        firstMessage as EventTransaction,
-                        encryptedPrivateKey,
-                        password,
-                        postersAddress,
+                let decoded: { newMessage?: Message, continued?: boolean | string };
+                try {
+                    decoded = cachedTx ? { newMessage: cachedTx } : isPreV7 ? await preV7.processMessage(
+                        (transaction as EventTransaction),
+                        unlockKey,
+                        address,
                         messagesRef,
                         thisChannelId,
-                        postersRef,
-                        rpcClientRef,
-                        [],
-                        inputFindingPastPostsRef,
-                        indexerApiUrlRef,
-                        hostMessageCryptoEnabled ? decryptMessageWithDesktopHost : undefined,
-                        canUseCache(),
+                        hostMessageCryptoEnabled ? async (payload) => {
+                            const response = await messageCryptoClientRef.current?.({ operation: 'decrypt-message', address: ownAddress, ...payload });
+                            if (!response?.result?.plaintext || !response.result.role) throw new Error(response?.error?.message || 'Desktop legacy message decryption unavailable');
+                            return { plaintext: response.result.plaintext, role: response.result.role, ciphertextIndexes: response.result.ciphertextIndexes };
+                        } : undefined,
+                    ) : await processMessage(
+                        transaction as EventTransaction,
+                        reader,
+                        messagesRef,
+                        hostMessageCryptoEnabled ? async (payload) => {
+                            const response = await messageCryptoClientRef.current?.({ operation: 'decrypt-message-v7', address: ownAddress, ...payload });
+                            if (response?.error || response?.result?.version !== 'host-v7') throw new Error(response?.error?.message || 'Desktop message decryption unavailable');
+                            return response.result.message;
+                        } : undefined,
                     );
-
-                    if (continued) {
-                        if (continued === 'already-captured') {
-                            // transactionsAccepted.push(firstMessage);
-                        } else {
-                            if (canUseCache()) await cacheIgnore({ txHash: firstMessage!.txHash, method: firstMessage!.method, reason: 'non-compliance' });
-                        }
-                        continue;
-                    }
-
-                    const messagePromise = newMessage!.message && !newMessage!.messageResolved && (processedMessagePromise ?? getMessage(newMessage!.messageId, newMessage!.message, rpcClientRef.current!, newMessage!.textPassword));
-                    const mediaPromise = newMessage!.media && !newMessage!.mediaResolved && getMedia(newMessage!.messageId, newMessage!.media, rpcClientRef.current!, newMessage!.mediaPassword);
-
-                    const allParticipants = [ newMessage!.sender, ...newMessage!.participants ];
-
-                    for (let index = 0; index < allParticipants.length; index++) {
-                        const participant = allParticipants[index];
-
-                        const posterPromise = getPosterPromise(
-                            participant,
-                            postersRef,
-                            inputFindingPastPostsRef.current === 'indexer-api',
-                            rpcClientRef.current!,
-                            indexerApiUrlRef,
-                            canUseCache(),
-                        );
-                        posterPromises.push(posterPromise);
-                    }
-
-                    const newReplyPosts: Record<string, string> = {};
-                    const newForwardOrphanedReplyPosts: Record<string, string> = {};
-                    const newBackwardOrphanedReplyPosts: Record<string, string> = {};
-                    const newDeOrphanedReplyPosts: Record<string, string> = {};
-                    const updatedMessages: Record<string, Message> = {};
-
-                    if (newMessage!.isLike) {
-                        const replyToMessage = messagesRef.current[newMessage!.replyToMessageId];
-
-                        saveReplyPostId(
-                            newMessage!.messageId,
-                            messagePrefix + newMessage!.replyToMessageId,
-                            replyToMessage,
-                            isRecurseForward,
-                            replyPostsTreeRef.current,
-                            forwardOrphanedReplyPostsTreeRef.current,
-                            backwardOrphanedReplyPostsTreeRef.current,
-                            newReplyPosts,
-                            newForwardOrphanedReplyPosts,
-                            newBackwardOrphanedReplyPosts,
-                        );
-
-                        if (!isObjectEmpty(newForwardOrphanedReplyPosts) || !isObjectEmpty(newBackwardOrphanedReplyPosts)) {
-                            newMessage!.orphaned = true;
-                        }
-                    }
-
-                    deOrphanReplyPosts(
-                        messagePrefix + newMessage!.messageId,
-                        newMessage!,
-                        forwardOrphanedReplyPostsTreeRef.current,
-                        backwardOrphanedReplyPostsTreeRef.current,
-                        messagesRef.current,
-                        newForwardOrphanedReplyPosts,
-                        newBackwardOrphanedReplyPosts,
-                        newDeOrphanedReplyPosts,
-                        updatedMessages,
-                    );
-
-                    messagePromise && messagePromises.push(messagePromise);
-                    mediaPromise && mediaPromises.push(mediaPromise);
-
-                    replyPostsTreeRef.current = { ...replyPostsTreeRef.current, ...newReplyPosts };
-                    deOrphanedReplyPostsTreeRef.current = { ...deOrphanedReplyPostsTreeRef.current, ...newDeOrphanedReplyPosts };
-                    messagesRef.current = { ...messagesRef.current, ...updatedMessages, [newMessage!.messageId]: newMessage! };
-                    forwardOrphanedReplyPostsTreeRef.current = { ...forwardOrphanedReplyPostsTreeRef.current, ...newForwardOrphanedReplyPosts };
-                    backwardOrphanedReplyPostsTreeRef.current = { ...backwardOrphanedReplyPostsTreeRef.current, ...newBackwardOrphanedReplyPosts };
-                    newMessages.push(newMessage);
+                } catch (error) {
+                    console.error(`message ${transaction.txHash} skipped`, error);
+                    continue;
                 }
 
-                await Promise.all(posterPromises);
-                await resolveNewTextForMessages(messagePromises, postersAddress, encryptedPrivateKey, password, messagesRef, canUseCache());
-                await resolveNewMediaForMessages(mediaPromises, postersAddress, encryptedPrivateKey, password, messagesRef, canUseCache());
-                if (scanGeneration !== scanGenerationRef.current) return;
+                const { newMessage, continued: messageContinued } = decoded;
+                const continued = newMessage && messagesRef.current[newMessage.messageId] ? 'already-captured' : messageContinued;
 
-                const conversationKeys: string[] = [];
+                if (continued) {
+                    if (continued === true) {
+                        await cacheIgnore({ txHash: transaction.txHash, method: transaction.method, reason: 'non-compliance', owner: ownAddress });
+                    }
+                    continue;
+                }
 
-                for (let index = 0; index < newMessages.length; index++) {
-                    const newMessage = newMessages[index] as Message;
+                // pre-v7: preV7.processMessage caches its own.
+                if (!cachedTx && !isPreV7) {
+                    await cacheAnyMessage(newMessage!, address, reader && unlockKey);
+                }
 
+                const messagePromise = newMessage!.message && !newMessage!.messageResolved && getMessage(newMessage!.messageId, newMessage!.message, rpcClientRef.current!, newMessage!.textPassword)
+                    .catch((error) => {
+                        console.error(error);
+                        return { id: newMessage!.messageId, message: 'Issue loading message' };
+                    });
+                const mediaPromise = newMessage!.media && !newMessage!.mediaResolved && getMedia(newMessage!.messageId, newMessage!.media, newMessage!.mediaType, rpcClientRef.current!, newMessage!.mediaPassword)
+                    .catch(async (error) => {
+                        console.error(error);
+                        return { id: newMessage!.messageId, image: await getErrorLoadingMediaFile(), video: undefined, audio: undefined, cid: '' };
+                    });
+
+                const allParticipants = [ newMessage!.sender, ...newMessage!.participants ];
+
+                for (let index = 0; index < allParticipants.length; index++) {
+                    const participant = allParticipants[index];
+
+                    const posterPromise = getPosterPromise(
+                        participant,
+                        postersRef,
+                        findPostsWithRef.current === 'indexer-api',
+                        rpcClientRef.current!,
+                        indexerApiUrlRef,
+                    );
+                    posterPromises.push(posterPromise);
+                }
+
+                const newReplyPosts: Record<string, string> = {};
+                const newForwardOrphanedReplyPosts: Record<string, string> = {};
+                const newBackwardOrphanedReplyPosts: Record<string, string> = {};
+                const newDeOrphanedReplyPosts: Record<string, string> = {};
+
+                const updatedMessages: Record<string, Message> = {};
+
+                if (newMessage!.isLike) {
+                    const replyToMessage = messagesRef.current[newMessage!.replyToMessageId];
+
+                    saveReplyPostId(
+                        newMessage!.messageId,
+                        messagePrefix + newMessage!.replyToMessageId,
+                        replyToMessage,
+                        isRecurseForward,
+                        replyPostsTreeRef.current,
+                        forwardOrphanedReplyPostsTreeRef.current,
+                        backwardOrphanedReplyPostsTreeRef.current,
+                        newReplyPosts,
+                        newForwardOrphanedReplyPosts,
+                        newBackwardOrphanedReplyPosts,
+                    );
+
+                    if (!isObjectEmpty(newForwardOrphanedReplyPosts) || !isObjectEmpty(newBackwardOrphanedReplyPosts)) {
+                        newMessage!.orphaned = true;
+                    }
+                }
+
+                deOrphanReplyPosts(
+                    messagePrefix + newMessage!.messageId,
+                    newMessage!,
+                    forwardOrphanedReplyPostsTreeRef.current,
+                    backwardOrphanedReplyPostsTreeRef.current,
+                    messagesRef.current,
+                    newForwardOrphanedReplyPosts,
+                    newBackwardOrphanedReplyPosts,
+                    newDeOrphanedReplyPosts,
+                    updatedMessages,
+                );
+
+                messagePromise && messagePromises.push(messagePromise);
+                mediaPromise && mediaPromises.push(mediaPromise);
+
+                Object.assign(replyPostsTreeRef.current, newReplyPosts);
+                Object.assign(deOrphanedReplyPostsTreeRef.current, newDeOrphanedReplyPosts);
+                Object.assign(messagesRef.current, updatedMessages, { [newMessage!.messageId]: newMessage! });
+                Object.assign(forwardOrphanedReplyPostsTreeRef.current, newForwardOrphanedReplyPosts);
+                Object.assign(backwardOrphanedReplyPostsTreeRef.current, newBackwardOrphanedReplyPosts);
+
+                newMessages.push(newMessage!);
+            }
+
+            await Promise.allSettled(posterPromises);
+            await resolveNewTextForMessages(messagePromises, address, reader && unlockKey, messagesRef);
+            await resolveNewMediaForMessages(mediaPromises, address, reader && unlockKey, messagesRef);
+
+            const conversationKeys: string[] = [];
+
+            for (let index = 0; index < newMessages.length; index++) {
+                const newMessage = newMessages[index];
+
+                try {
                     const participants = newMessage.participants;
-                    for (let index = 0; index < participants.length; index++) {
+                    const isParticipant = participants.includes(ownAddress);
+                    const needsPubkeys = isParticipant && newMessage.kind !== 'public';
+                    for (let index = 0; needsPubkeys && index < participants.length; index++) {
                         const participantAddress = participants[index];
                         const participant = postersRef.current[participantAddress];
                         if (participant && !participant.pubkey) {
-                            const pubkey = inputFindingPastPostsRef.current === 'indexer-api'
-                                ? await getPubKeyWithIdenaIndexerApi(indexerApiUrlRef.current, participantAddress)
-                                : await getPubKeyWithRpc(rpcClientRef.current!, participantAddress);
-                            postersRef.current = { ...postersRef.current, [participantAddress]: { ...participant, pubkey: pubkey ?? '' } };
+                            try {
+                                const pubkey = await lookUpPubkey(participantAddress, participantAddress === newMessage.sender ? newMessage.txHash : undefined);
+
+                                postersRef.current = { ...postersRef.current, [participantAddress]: { ...participant, pubkey } };
+                            } catch (error) {
+                                console.error(error);
+                            }
                         }
                     }
 
                     const conversationKey = newMessage.conversationKey;
+                    const conversationMessages = conversationsRef.current[conversationKey]?.messages ?? [];
+                    const messages = isRecurseForward ? [ newMessage.messageId, ...conversationMessages ] : [ ...conversationMessages, newMessage.messageId ];
 
-                    const messages = isRecurseForward ? [ newMessage.messageId, ...(conversationsRef.current[conversationKey]?.messages ?? []) ] : [ ...(conversationsRef.current[conversationKey]?.messages ?? []), newMessage!.messageId ];
-                    const conversation = { participants, messages };
+                    const conversation = { participants, messages, kind: newMessage.kind };
                     conversationsRef.current = { ...conversationsRef.current, [conversationKey]: conversation };
 
+                    if (!isParticipant) continue;
+
                     conversationKeys.push(conversationKey);
-                    if (isRecurseForward && newMessage.sender !== postersAddress.toLowerCase() && !newMessage.isLike) {
-                        if (await addUnreadMessage(newMessage.messageId, postersAddress)) setUnreadMessages(count => count + 1);
+
+                    // Anyone can name you in a public message: it notifies only from a validated identity.
+                    const notifies = newMessage.kind !== 'public' || validatedStates.includes(newMessage.sendersDetails_atTimeOfMessage.state);
+
+                    if (newMessage.sender !== ownAddress && !newMessage.isLike && notifies) {
+                        try {
+                            const added = await addUnreadMessage(newMessage.messageId, address);
+                            if (added) setUnreadMessages(current => current + 1);
+                        } catch (error) {
+                            console.error(error);
+                        }
+                    }
+                } catch (error) {
+                    console.error(error);
+                }
+            }
+
+            setLatestConversationActivity((currentValue) => {
+                let newLatestConversationActivity = currentValue;
+                if (isRecurseForward) {
+                    for (let index = 0; index < conversationKeys.length; index++) {
+                        const conversationKey = conversationKeys[index];
+                        const currentValueExcluding = newLatestConversationActivity.filter(item => item !== conversationKey);
+                        newLatestConversationActivity = [ conversationKey, ...currentValueExcluding ];
+                    }
+                } else {
+                    for (let index = 0; index < conversationKeys.length; index++) {
+                        const conversationKey = conversationKeys[index];
+                        const conversationKeyExists = newLatestConversationActivity.includes(conversationKey);
+                        newLatestConversationActivity = conversationKeyExists ? newLatestConversationActivity : [...newLatestConversationActivity, conversationKey];
                     }
                 }
 
-                setLatestConversationActivity((currentValue) => {
-                    let newLatestConversationActivity = [...currentValue];
-                    if (isRecurseForward) {
-                        for (let index = 0; index < conversationKeys.length; index++) {
-                            const conversationKey = conversationKeys[index];
-                            const currentValueExcluding = newLatestConversationActivity.filter(item => item !== conversationKey);
-                            newLatestConversationActivity = [ conversationKey, ...currentValueExcluding ];
-                        }
-                    } else {
-                        for (let index = 0; index < conversationKeys.length; index++) {
-                            const conversationKey = conversationKeys[index];
-                            const conversationKeyExists = newLatestConversationActivity.includes(conversationKey);
-                            newLatestConversationActivity = conversationKeyExists ? newLatestConversationActivity : [...newLatestConversationActivity, conversationKey];
-                        }
-                    }
+                return newLatestConversationActivity;
+            });
 
-                    return newLatestConversationActivity;
-                });
-
-            } catch (error) {
-                // do nothing
-            } finally {
-                if (scanGeneration === scanGenerationRef.current) recurse();
-            }
-        };
+        } catch (error) {
+            console.error(error);
+        }
     };
+
 
     useEffect(() => {
         let intervalSubmittingPost: NodeJS.Timeout;
-        if (submittingPost || submittingLike || submittingTip) {
+        if (submittingPost || submittingLike || submittingTip || submittingMessage) {
             intervalSubmittingPost = setTimeout(() => {
                 setSubmittingPost('');
                 setSubmittingLike('');
                 setSubmittingTip('');
+                setSubmittingMessage('');
             }, SUBMITTING_POST_INTERVAL);
         }
         return () => clearInterval(intervalSubmittingPost);
-    }, [submittingPost, submittingLike, submittingTip]);
+    }, [submittingPost, submittingLike, submittingTip, submittingMessage]);
 
     useEffect(() => {
         setSubmitting(!!submittingPost || !!submittingLike || !!submittingTip || !!submittingMessage);
-        setInputPostDisabled(!!submittingPost || !!submittingLike || !!submittingTip || !!submittingMessage || (inputSendingTxs === 'rpc' && viewOnlyNode) || postersAddressInvalid);
-    }, [submittingPost, submittingLike, submittingTip, submittingMessage, inputSendingTxs, viewOnlyNode, postersAddressInvalid]);
+    }, [submittingPost, submittingLike, submittingTip, submittingMessage]);
 
-    const setPostMediaAttachmentHandler = async (attachmentId: string, file: File, ipfsUrl?: string) => {
-        if (!supportedImageTypes.includes(file.type)) {
-            showFlashNotice('warning', 'Media format not supported.');
+    const setPostMediaAttachmentHandler = async (attachmentId: string, pickedFile: File, ipfsUrl?: string) => {
+        if (!ipfsUrl && pickedFile.size > MAX_PICKED_MEDIA_BYTES) {
+            alert(getMediaTooLargeMessage(pickedFile));
             return;
         }
 
-        if (inputSendingTxs === 'rpc' && file.size > MAX_POST_MEDIA_BYTES) {
-            showFlashNotice('warning', '1MB is the maximum size. This image is too large.');
+        const prepared = await prepareMediaAttachment(pickedFile, !!ipfsUrl);
+
+        if ('error' in prepared) {
+            alert(prepared.error);
             return;
         }
 
-        if (inputSendingTxs === 'idena-app' && !ipfsUrl && file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-            showFlashNotice('warning', '5KB is the maximum size when using the Idena App. Use RPC for images of up to 1MB.');
+        const { file } = prepared;
+        const attachments = postMediaAttachmentsRef.current[attachmentId] ?? [];
+
+        if (loginMethod === 'rpc' && file.size > MAX_POST_MEDIA_BYTES) {
+            alert(getMediaTooLargeMessage(file));
             return;
         }
 
-        const newMedia = { file, ipfsUrl };
+        if (loginMethod !== 'rpc' && !ipfsUrl && getInlineMediaBytes(attachments) + file.size > MAX_POST_MEDIA_BYTES_INLINE) {
+            alert(`5KB${attachments.length ? ' in total' : ''} is the maximum media size unless you log in with your own node, for media of up to 900 KB each.`);
+            return;
+        }
 
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [attachmentId]: newMedia };
+        // Sounds go after the pictures and videos, as posts show them, so a post's media are posted in the order shown.
+        const soundsStart = attachments.findIndex((attachment) => getMediaKind(attachment.file.type) === 'audio');
+        const insertAt = getMediaKind(file.type) === 'audio' || soundsStart === -1 ? attachments.length : soundsStart;
+
+        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [attachmentId]: [...attachments.slice(0, insertAt), { file, ipfsUrl }, ...attachments.slice(insertAt)] };
     };
 
-    const estimatePostCostHandler = async (
-        inputText: string,
-        mediaFile?: File,
-    ) => {
-        if (!rpcClientRef.current || inputSendingTxs !== 'rpc') {
-            return null;
+    const getRpcPostMediaError = (postMediaAttachments: PostMediaAttachment[], storeMediaIpfs?: boolean) => {
+        const tooLargeAttachment = postMediaAttachments.find((attachment) => !attachment.ipfsUrl && attachment.file.size > MAX_POST_MEDIA_BYTES);
+
+        if (storeMediaIpfs && tooLargeAttachment) {
+            return getMediaTooLargeMessage(tooLargeAttachment.file);
         }
 
-        const fromAddress = postersAddressRef.current || inputPostersAddress || zeroAddress;
-
-        return estimateRpcPostCost(
-            rpcClientRef.current,
-            fromAddress,
-            activeContractAddress,
-            makePostMethod,
-            inputText,
-            mediaFile,
-        );
+        if (!storeMediaIpfs && getInlineMediaBytes(postMediaAttachments) > MAX_POST_MEDIA_BYTES_INLINE) {
+            return `5KB${postMediaAttachments.length > 1 ? ' in total' : ''} is the maximum media size when storing on the blockchain. Store media on IPFS instead.`;
+        }
     };
 
-    const copyPostTxHandler = async (location: string, replyToPostId?: string, channelId?: string) => {
-        if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot copy.');
-            return;
+    // What submitPostHandler would send for this composer, estimated without sending anything (RPC only).
+    const estimatePostCostHandler = async (location: string, replyToPostId: string | undefined, channelId: string | undefined, storeTextIpfs: boolean, storeMediaIpfs: boolean) => {
+        const text = (document.getElementById(`post-input-${location}`) as HTMLTextAreaElement | null)?.value ?? '';
+        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${location}`] ?? [];
+
+        if (!text && !postMediaAttachments.length) {
+            throw new Error('No text or media provided.');
         }
 
-        const copyTxTextElement = document.getElementById(`post-copytx-${location}`) as HTMLElement;
-        const savedInnerText = copyTxTextElement!.innerText;
+        const mediaError = getRpcPostMediaError(postMediaAttachments, storeMediaIpfs);
 
-        if (copyTxHandlerEnabledRef.current) {
-            copyTxHandlerEnabledRef.current = false;
-            copyTxTextElement!.innerText = 'Copying';
+        if (mediaError) {
+            throw new Error(mediaError);
+        }
 
-            const postTextareaElement = document.getElementById(`post-input-${location}`) as HTMLTextAreaElement;
-            const postMediaAttachment = postMediaAttachmentsRef.current[`post-${location}`];
+        return estimatePostCost(rpcClientRef.current!, {
+            from: postersAddress,
+            contract: CONTRACT_ADDRESS,
+            method: makePostMethod,
+            text,
+            storeText: storeTextIpfs,
+            attachments: postMediaAttachments,
+            storeMedia: storeMediaIpfs,
+            replyToPostId: replyToPostId ?? null,
+            channelId: channelId ?? null,
+        });
+    };
 
-            const postContent = await getTextAndMediaForPost(postTextareaElement, postMediaAttachment);
-            const { inputText } = postContent;
-            let { media, mediaType } = postContent;
-
-            if (!inputText && !postMediaAttachment) {
-                showFlashNotice('warning', 'No text or media provided.');
-                copyTxTextElement!.innerText = savedInnerText;
-                copyTxHandlerEnabledRef.current = true;
-                return;
-            }
-
-            if (postMediaAttachment?.ipfsUrl) {
-                media = [postMediaAttachment.ipfsUrl];
-                mediaType = [postMediaAttachment.file.type];
-            }
-
-            copyPostTx(
-                postersAddress,
-                activeContractAddress,
-                makePostMethod,
-                inputText,
-                media,
-                mediaType,
-                normalizePostIdForActiveContract(replyToPostId),
-                normalizeChannelIdForActiveContract(channelId),
-                rpcClientRef.current!,
-            ).then((res) => {
-
-                if (res?.success) {
-                    copyTxTextElement!.innerText = 'Copied ✅';
-                } else {
-                    copyTxTextElement!.innerText = 'Copied ❌';
-                }
-
-                setTimeout(() => {
-                    copyTxTextElement!.innerText = savedInnerText;
-                    copyTxHandlerEnabledRef.current = true;
-                }, 1000);
-            });
+    // The node's dry run can refuse a call, which then isn't sent, and the node can refuse to send it.
+    const alertIfNotSent = (what: string, result: { error?: string }) => {
+        if (result.error) {
+            alert(`The ${what} wasn't sent: ${result.error}`);
         }
     };
 
     const submitPostHandler = async (location: string, replyToPostId?: string, channelId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => {
         if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot post.');
+            alert('Node unavailable, cannot post!');
             return;
         }
 
         const postTextareaElement = document.getElementById(`post-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current[`post-${location}`];
+        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${location}`] ?? [];
 
-        let { inputText, media, mediaType } = await getTextAndMediaForPost(postTextareaElement, postMediaAttachment);
+        const { inputText: textareaText, media, mediaType } = await getTextAndMediaForPost(postTextareaElement, postMediaAttachments);
+        let inputText = textareaText;
 
-        if (!inputText && !postMediaAttachment) {
-            showFlashNotice('warning', 'No text or media provided.');
+        if (!inputText && !postMediaAttachments.length) {
+            alert('No text or media provided!');
             return;
         }
 
-        if (inputSendingTxs === 'rpc' && storeTextIpfs && inputText) {
+        const mediaError = loginMethod === 'rpc' ? getRpcPostMediaError(postMediaAttachments, storeMediaIpfs) : undefined;
+
+        if (mediaError) {
+            alert(mediaError);
+            return;
+        }
+
+        if (loginMethod === 'rpc' && storeTextIpfs && inputText) {
             const fileBytes = str2bytes(inputText);
             const cidAddress = await storeFileToIpfs(rpcClientRef.current!, fileBytes, postersAddressRef.current);
 
             if (!cidAddress) {
-                showFlashNotice('error', 'Failed to store the post text on IPFS. You may have insufficient iDNA.');
-                return;
+                alert('Something went wrong. Probably you have insufficient iDNA.');
             }
 
-            inputText = cidAddress;
+            inputText = cidAddress!;
         }
 
-        if (inputSendingTxs === 'rpc' && postMediaAttachment && !postMediaAttachment.ipfsUrl) {
-            if (storeMediaIpfs) {
-                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) {
-                    showFlashNotice('warning', '1MB is the maximum size. This image is too large.');
-                    return;
+        if (loginMethod === 'rpc' && storeMediaIpfs) {
+            // One storeToIpfs transaction per media; media[index] is its attachment's.
+            for (let index = 0; index < postMediaAttachments.length; index++) {
+                const { file, ipfsUrl } = postMediaAttachments[index];
+
+                if (ipfsUrl) {
+                    continue;
                 }
 
-                const fileBytes = new Uint8Array(await postMediaAttachment.file.arrayBuffer());
+                const fileBytes = new Uint8Array(await file.arrayBuffer());
 
                 const cidAddress = await storeFileToIpfs(rpcClientRef.current!, fileBytes, postersAddressRef.current);
 
                 if (!cidAddress) {
-                    showFlashNotice('error', 'Failed to store the media on IPFS. You may have insufficient iDNA.');
+                    alert('Something went wrong. Probably you have insufficient iDNA.');
                     return;
                 }
 
-                media = [cidAddress];
-                mediaType = [postMediaAttachment.file.type];
-            } else {
-                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-                    showFlashNotice('warning', '5KB is the maximum size when storing on the blockchain. Store image on IPFS instead.');
-                    return;
-                }
+                media[index] = cidAddress;
             }
-        }
-
-        if (postMediaAttachment?.ipfsUrl) {
-            media = [postMediaAttachment.ipfsUrl];
-            mediaType = [postMediaAttachment.file.type];
         }
 
         postTextareaElement.value = '';
@@ -1941,340 +2271,297 @@ function App() {
 
         setSubmittingPost(location);
 
-        await submitPost(postersAddress, activeContractAddress, makePostMethod, inputText, media, mediaType, normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        alertIfNotSent('post', await submitPost(postersAddress, CONTRACT_ADDRESS, makePostMethod, inputText, media, mediaType, replyToPostId ?? null, channelId ?? null, getSigner(), rpcClientRef.current!));
     };
 
-    const submitLikeHandler = async (emoji: string, location: string, replyToPostId?: string, channelId?: string) => {
+    const submitLikeHandler = async (location: string, postId: string) => {
         if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot like.');
+            alert('Node unavailable, cannot like!');
             return;
         }
 
+        if (preV7.isId(postId)) {
+            return;
+        }
+
+        const method = isPostLikedByYou(postId) ? unlikeMethod : likeMethod;
+
         setSubmittingLike(location);
 
-        await submitPost(postersAddress, activeContractAddress, makePostMethod, emoji, [], [], normalizePostIdForActiveContract(replyToPostId), normalizeChannelIdForActiveContract(channelId), inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        alertIfNotSent(method === likeMethod ? 'like' : 'unlike', await submitLike(postersAddress, CONTRACT_ADDRESS, method, postId, getSigner(), rpcClientRef.current!));
+    };
+
+    const submitDeletePostHandler = async (postId: string) => {
+        if (!nodeAvailable) {
+            alert('Node unavailable, cannot delete!');
+            return;
+        }
+
+        const post = postsRef.current[postId];
+
+        if (!post || post.deleted || preV7.isId(postId) || post.poster !== postersAddress.toLowerCase()) {
+            return;
+        }
+
+        alertIfNotSent('delete', await submitDeletePost(postersAddress, CONTRACT_ADDRESS, deletePostMethod, postId, getSigner(), rpcClientRef.current!));
     };
 
     const submitSendTipHandler = async (location: string, tipToPostId: string, tipAmount: string) => {
         if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot tip.');
+            alert('Node unavailable, cannot tip!');
             return;
         }
 
         setSubmittingTip(location);
 
-        await submitSendTip(postersAddress, activeContractAddress, sendTipMethod, normalizePostIdForActiveContract(tipToPostId) || '', tipAmount, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+        alertIfNotSent('tip', await submitSendTip(postersAddress, CONTRACT_ADDRESS, sendTipMethod, tipToPostId, tipAmount, getSigner(), rpcClientRef.current!));
     };
 
-    const encryptDirectMessage = async (rawMessage: string, recipientPublicKey: string) => {
-        if (hostMessageCryptoEnabled) {
-            const response = await messageCryptoClientRef.current?.({
-                operation: 'encrypt-message',
-                address: postersAddress,
-                recipientPublicKey,
-                plaintext: rawMessage,
-            });
-
-            if (!response?.result?.senderCiphertext || !response.result.recipientCiphertext) {
-                throw new Error(response?.error?.message || 'Desktop message encryption unavailable');
-            }
-
-            return [response.result.senderCiphertext, response.result.recipientCiphertext];
-        }
-
-        const encodedMessage = new TextEncoder().encode(rawMessage);
-        const keyData = new Uint8Array(sha3_256.array(password));
-        const myPrivateKey = await decryptAESGCM(encryptedPrivateKey, keyData);
-        const { pubKey: myPubKey } = extractPubKeyAddressFromPrivateKey(myPrivateKey);
-        const myEncryptedMessage = await encrypt(hexToUint8Array(myPubKey), encodedMessage);
-        const recipientEncryptedMessage = await encrypt(hexToUint8Array(recipientPublicKey), encodedMessage);
-
-        // @ts-ignore: Uint8Array.toBase64 not recognized yet
-        return [myEncryptedMessage.toBase64(), recipientEncryptedMessage.toBase64()];
-    };
-
-    const encryptMessageForRecipients = async (rawMessage: string, recipients: string[]) => {
-        if (!recipients.length || recipients.length > 15) {
-            throw new Error('Messages require between 1 and 15 recipients');
-        }
-
-        const message: string[] = [];
-
-        for (const recipient of recipients) {
-            const recipientDetails = postersRef.current[recipient.toLowerCase()];
-
-            if (!recipientDetails?.pubkey) {
-                throw new Error(`Recipient public key unavailable for ${recipient}`);
-            }
-
-            const [senderCiphertext, recipientCiphertext] = await encryptDirectMessage(
-                rawMessage,
-                recipientDetails.pubkey,
-            );
-
-            if (!message.length) {
-                message.push(senderCiphertext);
-            }
-            message.push(recipientCiphertext);
-        }
-
-        return message;
-    };
-
-    const copyMessageTxHandler = async (location: string, recipients: string[], replyToMessageId?: string) => {
-        if (!nodeAvailable) {
-            alert('Node unavailable, cannot message!');
-            return;
-        }
-
-        if (messageSettingsInvalid) {
-            alert('Messaging encryption is unavailable. Open Settings for details.');
-            return;
-        }
-
-        const messageTextareaElement = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current['message-' + location];
-        const originalText = messageTextareaElement.value;
-        const directDelivery = parseDirectDelivery(originalText);
-        const deliveryError = getDirectDeliverySendError(originalText, postersAddress, postersAddressRef.current, recipients, !!postMediaAttachment);
-        if (deliveryError) {
-            alert(deliveryError);
-            return;
-        }
-
-        const copyTxTextElement = document.getElementById(`message-copytx-${location}`) as HTMLElement;
-        const savedInnerText = copyTxTextElement!.innerText;
-
-        if (copyTxHandlerEnabledRef.current) {
-            copyTxHandlerEnabledRef.current = false;
-            copyTxTextElement!.innerText = 'Copying';
-
-            const messageContent = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachment);
-            const { inputText } = messageContent;
-            let { media, mediaType } = messageContent;
-
-            if (!inputText && !postMediaAttachment) {
-                alert('No text or media provided!');
-                copyTxTextElement!.innerText = savedInnerText;
-                copyTxHandlerEnabledRef.current = true;
-                return;
-            }
-
-            const textPassword = '';
-            const mediaPassword = '';
-
-            if (postMediaAttachment?.ipfsUrl) {
-                media = [postMediaAttachment.ipfsUrl];
-                mediaType = [postMediaAttachment.file.type];
-            }
-
-            // [participants, channelId, message, textPassword (AES-GCM encryption), replyToMessageId, media, mediaType, mediaPassword (AES-GCM encryption), tags]
-            const rawMessage = JSON.stringify([[postersAddress.toLowerCase(), ...recipients], '', inputText, textPassword, replyToMessageId ?? '', media, mediaType, mediaPassword, []]);
-            const rawMessageHash = keccak256(rawMessage);
-
-            let message: string[];
-            try {
-                message = await encryptMessageForRecipients(rawMessage, recipients);
-            } catch (error) {
-                alert(`Unable to encrypt message: ${error instanceof Error ? error.message : 'unknown error'}`);
-                copyTxTextElement!.innerText = savedInnerText;
-                copyTxHandlerEnabledRef.current = true;
-                return;
-            }
-
-            if (directDelivery) {
-                const currentError = getDirectDeliverySendError(messageTextareaElement.value, postersAddress, postersAddressRef.current, recipients, !!postMediaAttachmentsRef.current['message-' + location]);
-                if (messageTextareaElement.value !== originalText || currentError) {
-                    alert(currentError || 'Flip delivery draft changed while preparing the transaction.');
-                    copyTxTextElement!.innerText = savedInnerText;
-                    copyTxHandlerEnabledRef.current = true;
-                    return;
-                }
-            }
-
-            messageTextareaElement.value = '';
-
-            copyMessageTx(
-                postersAddress,
-                contractAddressCurrent,
-                sendMessageMethod,
-                message,
-                rawMessageHash,
-                rpcClientRef.current!,
-            ).then((res) => {
-
-                if (res?.success) {
-                    copyTxTextElement!.innerText = 'Copied ✅';
-                } else {
-                    copyTxTextElement!.innerText = 'Copied ❌';
-                }
-
-                setTimeout(() => {
-                    copyTxTextElement!.innerText = savedInnerText;
-                    copyTxHandlerEnabledRef.current = true;
-                }, 1000);
-            });
-        }
-    };
-
-    const submitMessageHandler = async (location: string, recipients: string[], replyToMessageId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => {
+    const submitDesktopMessageHandler = async (location: string, recipients: string[], kind: MessageKind, replyToMessageId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => {
         if (messageSendInFlightRef.current) return;
-        if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot message.');
-            return;
-        }
-        if (messageSettingsInvalid) {
-            showFlashNotice('error', 'Messaging encryption is unavailable. Open Settings for details.');
-            return;
-        }
-        const messageTextareaElement = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement;
-        const postMediaAttachment = postMediaAttachmentsRef.current[`message-${location}`];
-        const originalText = messageTextareaElement.value;
-        const initial = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachment);
-        if (!initial.inputText && !postMediaAttachment) {
-            showFlashNotice('error', 'No text or media provided.');
-            return;
-        }
-        const deliveryError = getDirectDeliverySendError(initial.inputText, postersAddress, postersAddressRef.current, recipients, !!postMediaAttachment);
-        if (deliveryError) {
-            showFlashNotice('error', deliveryError);
-            return;
-        }
-        const directDelivery = parseDirectDelivery(initial.inputText);
-        const assertCurrentDirectDelivery = () => {
-            if (!directDelivery) return;
-            if (messageTextareaElement.value !== originalText) throw new Error('Flip delivery draft changed during submission.');
-            const currentError = getDirectDeliverySendError(
-                messageTextareaElement.value,
-                postersAddress,
-                postersAddressRef.current,
-                recipients,
-                !!postMediaAttachmentsRef.current[`message-${location}`],
-            );
-            if (currentError) throw new Error(currentError);
-        };
-        if (recipients.length < 1 || recipients.length > 15 || recipients.some(recipient => !postersRef.current[recipient.toLowerCase()]?.pubkey)) {
-            showFlashNotice('error', 'Recipient public keys are unavailable. No storage transaction was submitted.');
-            return;
-        }
-        const key = 'idena.social.pending-dm.v1.' + keccak256(JSON.stringify([
-            postersAddress.toLowerCase(), contractAddressCurrent.toLowerCase(), sendMessageMethod,
-            recipients.map(recipient => recipient.toLowerCase()), replyToMessageId || '',
-            initial.inputText, initial.media, initial.mediaType, postMediaAttachment?.ipfsUrl || '',
-            !!storeTextIpfs, !!storeMediaIpfs,
-        ]));
         messageSendInFlightRef.current = true;
-        setSubmittingMessage(location);
         try {
+            if (!nodeAvailable || !desktopCryptoAvailable) throw new Error('Desktop messaging is unavailable.');
+
+            const textarea = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement | null;
+            if (!textarea) throw new Error('Message draft is unavailable.');
+            const attachmentKey = `message-${location}`;
+            const attachments = postMediaAttachmentsRef.current[attachmentKey] ?? [];
+            const attachment = attachments[0];
+            const originalText = textarea.value;
+            const initial = await getTextAndMediaForPost(textarea, attachments);
+            if (!initial.inputText && !attachment) throw new Error('No text or media provided.');
+
+            const deliveryError = getDirectDeliverySendError(initial.inputText, postersAddress, postersAddressRef.current, recipients, !!attachment);
+            if (deliveryError) throw new Error(deliveryError);
+            const directDelivery = parseDirectDelivery(initial.inputText);
+            if (directDelivery && kind !== 'private') throw new Error('Flip delivery must be sent as a private message.');
+            const assertCurrentDirectDelivery = () => {
+                if (!directDelivery) return;
+                if (textarea.value !== originalText) throw new Error('Flip delivery draft changed during submission.');
+                const currentError = getDirectDeliverySendError(textarea.value, postersAddress, postersAddressRef.current, recipients,
+                    (postMediaAttachmentsRef.current[attachmentKey]?.length ?? 0) > 0);
+                if (currentError) throw new Error(currentError);
+            };
+
+            if (recipients.length < 1 || recipients.length > 99 || (kind !== 'public' &&
+                (!desktopSenderPubkeyRef.current || recipients.some((recipient) => !postersRef.current[recipient.toLowerCase()]?.pubkey)))) {
+                throw new Error('Recipient public keys are unavailable. No storage transaction was submitted.');
+            }
+
+            const key = 'idena.social.pending-dm.v2.' + keccak256(JSON.stringify([
+                postersAddress.toLowerCase(), CONTRACT_ADDRESS.toLowerCase(), getMessageMethod(kind), kind,
+                recipients.map((recipient) => recipient.toLowerCase()), replyToMessageId || '',
+                initial.inputText, initial.media, initial.mediaType, attachment?.ipfsUrl || '',
+                !!storeTextIpfs, !!storeMediaIpfs,
+            ]));
+            setSubmittingMessage(location);
+
             const prepare = async (): Promise<PreparedMessage> => {
                 assertCurrentDirectDelivery();
-                let {inputText, media, mediaType} = initial;
+                let { inputText, media, mediaType } = initial;
                 let textPassword = '';
                 let mediaPassword = '';
                 const uploads: PreparedMessage['uploads'] = [];
-                if (inputSendingTxs === 'rpc' && storeTextIpfs && inputText) {
+                const isPublic = kind === 'public';
+
+                if (storeTextIpfs && inputText) {
+                    const textBytes = str2bytes(inputText);
                     const rawSecretKey = crypto.getRandomValues(new Uint8Array(32));
                     // @ts-ignore: Uint8Array.toBase64 not recognized yet
-                    textPassword = rawSecretKey.toBase64();
-                    const combined = await encryptAESGCM(str2bytes(inputText), rawSecretKey);
+                    textPassword = isPublic ? '' : rawSecretKey.toBase64();
+                    const combined = isPublic ? textBytes : await encryptAESGCM(textBytes, rawSecretKey);
                     const cid = await stageMessageFile(rpcClientRef.current!, combined);
-                    uploads.push({cid});
+                    uploads.push({ cid });
                     inputText = `ipfs://${cid}`;
                 }
-                if (inputSendingTxs === 'rpc' && postMediaAttachment && !postMediaAttachment.ipfsUrl) {
+
+                if (attachment && !attachment.ipfsUrl) {
                     if (storeMediaIpfs) {
-                        if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) throw new Error('1MB is the maximum image size.');
+                        if (attachment.file.size > MAX_POST_MEDIA_BYTES) throw new Error(getMediaTooLargeMessage(attachment.file));
                         const rawSecretKey = crypto.getRandomValues(new Uint8Array(32));
                         // @ts-ignore: Uint8Array.toBase64 not recognized yet
-                        mediaPassword = rawSecretKey.toBase64();
-                        const combined = await encryptAESGCM(new Uint8Array(await postMediaAttachment.file.arrayBuffer()), rawSecretKey);
+                        mediaPassword = isPublic ? '' : rawSecretKey.toBase64();
+                        const bytes = new Uint8Array(await attachment.file.arrayBuffer());
+                        const combined = isPublic ? bytes : await encryptAESGCM(bytes, rawSecretKey);
                         const cid = await stageMessageFile(rpcClientRef.current!, combined);
-                        uploads.push({cid});
+                        uploads.push({ cid });
                         media = [`ipfs://${cid}`];
-                        mediaType = [postMediaAttachment.file.type];
-                    } else if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES_WEBAPP) {
-                        throw new Error('5KB is the maximum image size on the blockchain. Store the image on IPFS instead.');
+                        mediaType = [attachment.file.type];
+                    } else if (attachment.file.size > MAX_POST_MEDIA_BYTES_INLINE) {
+                        throw new Error('5 KB is the maximum media size on the blockchain. Store the media on IPFS instead.');
                     }
                 }
-                if (postMediaAttachment?.ipfsUrl) {
-                    media = [postMediaAttachment.ipfsUrl];
-                    mediaType = [postMediaAttachment.file.type];
-                }
-                const rawMessage = JSON.stringify([[postersAddress.toLowerCase(), ...recipients], '', inputText, textPassword, replyToMessageId || '', media, mediaType, mediaPassword, []]);
-                const prepared = {message: await encryptMessageForRecipients(rawMessage, recipients), messageHash: keccak256(rawMessage), uploads};
+
+                const body: MessageBody = {
+                    text: inputText,
+                    textPassword: textPassword || undefined,
+                    replyToMessageId: replyToMessageId && !preV7.isId(replyToMessageId) ? replyToMessageId : undefined,
+                    media: media[0] || undefined,
+                    mediaType: mediaType[0] || undefined,
+                    mediaPassword: mediaPassword || undefined,
+                };
+                const content = await buildMessageContent(kind, postersAddress, recipients, body, unlockKey, postersRef, desktopSenderPubkeyRef.current);
                 assertCurrentDirectDelivery();
-                return prepared;
+                return { contentHex: toHexString(content, true), uploads };
             };
-            if (inputSendingTxs === 'rpc') {
-                await sendPendingMessage({
-                    key, storage: window.localStorage, from: postersAddress, contract: contractAddressCurrent,
-                    method: sendMessageMethod, rpcClient: rpcClientRef.current!, prepare,
-                    confirmFee: async (maxFee, remainingUploads) => {
-                        const approved = await confirmMessageFee(maxFee, remainingUploads);
-                        if (approved) assertCurrentDirectDelivery();
-                        return approved;
-                    },
-                    assertBeforeSubmission: assertCurrentDirectDelivery,
-                });
-            } else {
-                const prepared = await prepare();
-                assertCurrentDirectDelivery();
-                await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, prepared.message, prepared.messageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
+
+            await sendPendingMessage({
+                key, storage: window.localStorage, from: postersAddress, contract: CONTRACT_ADDRESS,
+                method: getMessageMethod(kind), rpcClient: rpcClientRef.current!, prepare,
+                confirmFee: async (maxFee, remainingUploads) => {
+                    const approved = await confirmMessageFee(maxFee, remainingUploads);
+                    if (approved) assertCurrentDirectDelivery();
+                    return approved;
+                },
+                assertBeforeSubmission: assertCurrentDirectDelivery,
+            });
+
+            if (textarea.value === originalText) textarea.value = '';
+            if (postMediaAttachmentsRef.current[attachmentKey] === attachments) {
+                postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [attachmentKey]: undefined };
             }
-            if (messageTextareaElement.value === originalText) messageTextareaElement.value = '';
-            if (postMediaAttachmentsRef.current[`message-${location}`] === postMediaAttachment) {
-                postMediaAttachmentsRef.current = {...postMediaAttachmentsRef.current, [`message-${location}`]: undefined};
-            }
-            if (inputSendingTxs === 'rpc') {
-                // A saved success hash still prevents duplication if cleanup fails.
-                try { window.localStorage.removeItem(key); } catch { /* Keep the receipt. */ }
-            }
+            try { window.localStorage.removeItem(key); } catch { /* The saved receipt still prevents duplication. */ }
         } catch (error) {
-            showFlashNotice('error', `Message submission stopped: ${error instanceof Error ? error.message : 'unknown error'}`);
+            alert(`Message submission stopped: ${error instanceof Error ? error.message : 'unknown error'}`);
         } finally {
             setSubmittingMessage('');
             messageSendInFlightRef.current = false;
         }
     };
 
-    const submitMessageLikeHandler = async (emoji: string, _location: string, recipients: string[], replyToMessageId: string) => {
+    const submitMessageHandler = async (location: string, recipients: string[], kind: MessageKind, replyToMessageId?: string, storeTextIpfs?: boolean, storeMediaIpfs?: boolean) => {
+        if (isDesktopOnchainMode) return submitDesktopMessageHandler(location, recipients, kind, replyToMessageId, storeTextIpfs, storeMediaIpfs);
+        if (!nodeAvailable) {
+            alert('Node unavailable, cannot message!');
+            return;
+        }
+
+        const messageTextareaElement = document.getElementById(`message-input-${location}`) as HTMLTextAreaElement;
+        const postMediaAttachments = postMediaAttachmentsRef.current[`message-${location}`] ?? [];
+        const postMediaAttachment = postMediaAttachments[0];
+
+        let { inputText, media, mediaType } = await getTextAndMediaForPost(messageTextareaElement, postMediaAttachments);
+
+        if (!inputText && !postMediaAttachment) {
+            alert('No text or media provided!');
+            return;
+        }
+
+        let textPassword = '';
+        let mediaPassword = '';
+
+        // A public message's text and media go to IPFS unencrypted, as a post's.
+        const isPublic = kind === 'public';
+
+        if (loginMethod === 'rpc' && storeTextIpfs && inputText) {
+
+            const textBytes = str2bytes(inputText);
+
+            const rawSecretKey = crypto.getRandomValues(new Uint8Array(32));
+
+            // @ts-ignore: Uint8Array.toBase64 not recognized yet
+            textPassword = isPublic ? '' : rawSecretKey.toBase64();
+
+            const combined = isPublic ? textBytes : await encryptAESGCM(textBytes, rawSecretKey);
+
+            const cidAddress = await storeFileToIpfs(rpcClientRef.current!, combined, postersAddressRef.current);
+
+            if (!cidAddress) {
+                alert('Something went wrong. Probably you have insufficient iDNA.');
+            }
+
+            inputText = cidAddress!;
+        }
+
+        if (loginMethod === 'rpc' && postMediaAttachment && !postMediaAttachment.ipfsUrl) {
+            if (storeMediaIpfs) {
+                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES) {
+                    alert(getMediaTooLargeMessage(postMediaAttachment.file));
+                    return;
+                }
+
+                const fileBytes = new Uint8Array(await postMediaAttachment.file.arrayBuffer());
+
+                const rawSecretKey = crypto.getRandomValues(new Uint8Array(32));
+
+                // @ts-ignore: Uint8Array.toBase64 not recognized yet
+                mediaPassword = isPublic ? '' : rawSecretKey.toBase64();
+
+                const combined = isPublic ? fileBytes : await encryptAESGCM(fileBytes, rawSecretKey);
+
+                const cidAddress = await storeFileToIpfs(rpcClientRef.current!, combined, postersAddressRef.current);
+
+                if (!cidAddress) {
+                    alert('Something went wrong. Probably you have insufficient iDNA.');
+                }
+
+                media = [cidAddress!];
+                mediaType = [postMediaAttachment.file.type];
+            } else {
+                if (postMediaAttachment.file.size > MAX_POST_MEDIA_BYTES_INLINE) {
+                    alert('5KB is the maximum size when storing on the blockchain. Store media on IPFS instead.');
+                    return;
+                }
+            }
+        }
+
+        const body: MessageBody = {
+            text: inputText,
+            textPassword: textPassword || undefined,
+            replyToMessageId: getReplyToMessageId(replyToMessageId),
+            media: media[0] || undefined,
+            mediaType: mediaType[0] || undefined,
+            mediaPassword: mediaPassword || undefined,
+        };
+
+        const content = await buildMessageContentOrAlert(kind, recipients, body);
+        if (!content) return;
+
+        messageTextareaElement.value = '';
+        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`message-${location}`]: undefined };
+
+        setSubmittingMessage(location);
+
+        alertIfNotSent('message', await submitMessage(postersAddress, CONTRACT_ADDRESS, getMessageMethod(kind), content, getSigner(), rpcClientRef.current!));
+    };
+
+    const submitMessageLikeHandler = async (emoji: string, location: string, recipients: string[], kind: MessageKind, replyToMessageId: string) => {
         if (!nodeAvailable) {
             alert('Node unavailable, cannot like!');
             return;
         }
 
-        if (messageSettingsInvalid) {
-            alert('Messaging encryption is unavailable. Open Settings for details.');
-            return;
-        }
+        // A like is a reply to the message it likes.
+        const likedMessageId = getReplyToMessageId(replyToMessageId);
+        if (!likedMessageId) return;
 
-        // Message reactions use the same host-mediated encryption path as
-        // regular messages so embedded mode never exposes the node key to the
-        // renderer.
-        const rawMessage = JSON.stringify([[postersAddress.toLowerCase(), ...recipients], '', emoji, '', replyToMessageId, [], [], '', []]);
-        const rawMessageHash = keccak256(rawMessage);
+        const content = await buildMessageContentOrAlert(kind, recipients, { text: emoji, replyToMessageId: likedMessageId });
+        if (!content) return;
 
-        let message: string[];
+        setSubmittingLike(location);
+
+        alertIfNotSent('like', await submitMessage(postersAddress, CONTRACT_ADDRESS, getMessageMethod(kind), content, getSigner(), rpcClientRef.current!));
+    };
+
+    const getMessageMethod = (kind: MessageKind) => kind === 'public' ? sendPublicMessageMethod : sendMessageMethod;
+
+    // pre-v7: a message sent to contract v6 can't be quoted by id: a reply to it goes without the quote.
+    const getReplyToMessageId = (replyToMessageId?: string) => replyToMessageId && !preV7.isId(replyToMessageId) ? replyToMessageId : undefined;
+
+    const buildMessageContentOrAlert = async (kind: MessageKind, recipients: string[], body: MessageBody) => {
         try {
-            message = await encryptMessageForRecipients(rawMessage, recipients);
+            return await buildMessageContent(kind, postersAddress, recipients, body, unlockKey, postersRef,
+                hostMessageCryptoEnabled ? desktopSenderPubkeyRef.current : undefined);
         } catch (error) {
-            alert(`Unable to encrypt message reaction: ${error instanceof Error ? error.message : 'unknown error'}`);
-            return;
-        }
-
-        setSubmittingLike(replyToMessageId);
-
-        try {
-            await submitMessage(postersAddress, contractAddressCurrent, sendMessageMethod, message, rawMessageHash, inputSendingTxs, rpcClientRef.current!, callbackUrl, webAppUrl);
-        } catch (error) {
-            setSubmittingLike('');
-            showFlashNotice('error', `Message reaction was not sent: ${error instanceof Error ? error.message : 'unknown error'}`);
+            console.error(error);
+            alert(`The message wasn't sent: ${error instanceof Error ? error.message : 'it could not be encrypted.'}`);
         }
     };
 
-    const handleOpenLikesModal = (e: MouseEventLocal, likeItems: Array<Post | Message>) => {
+    const handleOpenLikesModal = (e: MouseEventLocal, likes: (Post | Message)[]) => {
         e.stopPropagation();
-        modalLikePostsRef.current = [ ...likeItems ];
+        modalLikePostsRef.current = [ ...likes ];
         setModalOpen('likes');
     };
 
@@ -2288,7 +2575,12 @@ function App() {
     const handleOpenSendTipModal = (e: MouseEventLocal, location: string, tipToPost: Post) => {
         e.stopPropagation();
 
-        const isBreakingChangeDisabled = !postTargetsActiveContract(tipToPost);
+        if (loginMethod === 'none') {
+            openLogin();
+            return;
+        }
+
+        const isBreakingChangeDisabled = preV7.isId(tipToPost.postId) || !!tipToPost.deleted;
 
         if (inputPostDisabled || submitting || isBreakingChangeDisabled) {
             return;
@@ -2311,7 +2603,8 @@ function App() {
 
         if (source === 'post') {
             const replyToPost = location !== 'main' && postsRef.current[location];
-            const isBreakingChangeDisabled = replyToPost && !postTargetsActiveContract(replyToPost);
+
+            const isBreakingChangeDisabled = replyToPost && preV7.isId(replyToPost.postId);
 
             if (isBreakingChangeDisabled) {
                 return;
@@ -2319,7 +2612,7 @@ function App() {
         }
 
         if (source === 'message') {
-            if (messageSettingsInvalid) {
+            if (messagingDisabled) {
                 return;
             }
         }
@@ -2336,12 +2629,13 @@ function App() {
         e.stopPropagation();
 
         if (!nodeAvailable) {
-            showFlashNotice('error', 'Node unavailable, cannot post.');
+            alert('Node unavailable, cannot post!');
             return;
         }
 
         const replyToPost = location !== 'main' && postsRef.current[location];
-        const isBreakingChangeDisabled = replyToPost && !postTargetsActiveContract(replyToPost);
+
+        const isBreakingChangeDisabled = replyToPost && preV7.isId(replyToPost.postId);
 
         if (inputPostDisabled || submitting || isBreakingChangeDisabled) {
             return;
@@ -2351,526 +2645,455 @@ function App() {
         setModalOpen('rpcMakePost');
     };
 
-    const handleOpenRpcSendMessageModal = (location: string, recipients: string[], replyToMessageId?: string) => {
+    const handleOpenRpcSendMessageModal = (location: string, recipients: string[], kind: MessageKind, replyToMessageId?: string) => {
         if (!nodeAvailable) {
             alert('Node unavailable, cannot message!');
             return;
         }
 
-        if (messageSettingsInvalid) {
+        if (messagingDisabled) {
             return;
         }
 
-        modalRpcSendMessageRef.current = { location, recipients, replyToMessageId };
+        modalRpcSendMessageRef.current = { location, recipients, kind, replyToMessageId };
         setModalOpen('rpcSendMessage');
     };
 
-    const handleExpandImageModal = (e: MouseEventLocal, image: File, cid?: string) => {
+    // items are all of a post's media; the modal pages through its pictures, starting at items[index].
+    const handleExpandImageModal = (e: MouseEventLocal, items: MediaItem[], index: number) => {
         e.stopPropagation();
-        modalExpandImageRef.current = { image, cid };
+        modalExpandImageRef.current = { items, index };
         setModalOpen('expandImage');
     };
 
     const handleSubmitPubkeyModal = (e: MouseEventLocal, address: string) => {
         e.stopPropagation();
-        modalSubmitPubKeyRef.current = { address };
-        setModalOpen('submitPubKey');
+        modalSubmitPubkeyRef.current = { address };
+        setModalOpen('submitPubkey');
     };
 
     const handleOpenEditProfileModal = (e: MouseEventLocal) => {
         e.stopPropagation();
-        if (rpcClientRef.current && !inputPostDisabled) setModalOpen('editProfile');
+        setModalOpen('editProfile');
+    };
+
+    const handleOpenModerationSheet = (e: MouseEventLocal | undefined, request: ModerationRequest) => {
+        e?.stopPropagation();
+        modalModerationRef.current = request;
+        setModalOpen('moderation');
+    };
+
+    const sendModerationCallHandler = (prepared: PreparedModerationCall) => {
+        return sendModerationCall(rpcClientRef.current!, postersAddress, prepared, getSigner());
+    };
+
+    const moderationChangedHandler = () => {
+        forceUpdate();
+    };
+
+    const revealPostHandler = async (postId: string) => {
+        if (!canRevealHidden) {
+            return;
+        }
+
+        revealedPostIdsRef.current = new Set(revealedPostIdsRef.current).add(postId);
+        forceUpdate();
+
+        const scannedPost = postsRef.current[postId];
+        if (!scannedPost || scannedPost.deleted) return;
+
+        try {
+            // Hidden when scanned: its content comes from its payload, and isn't cached.
+            const post = scannedPost.payloadPending ? withPostContent(scannedPost, await fetchPostPayload(scannedPost)) : scannedPost;
+            if (!post) return;
+            if (post !== scannedPost) postsRef.current[postId] = post;
+
+            const [text, media] = await Promise.all([
+                post.message && !post.messageResolved ? getMessage(post.postId, post.message, rpcClientRef.current!) : undefined,
+                post.media && !post.mediaResolved ? getPostMedia(post.postId, post.media, post.mediaType, rpcClientRef.current!) : undefined,
+            ]);
+            if (!text && !media) {
+                forceUpdate();
+                return;
+            }
+
+            postsRef.current[postId] = {
+                ...postsRef.current[postId],
+                ...(text && { message: text.message, messageResolved: true }),
+                ...(media && { mediaItems: media.mediaItems, mediaResolved: true }),
+            };
+            forceUpdate();
+        } catch (error) {
+            console.error(error);
+        }
+    };
+
+    const concealPostHandler = (postId: string) => {
+        const revealed = new Set(revealedPostIdsRef.current);
+        revealed.delete(postId);
+        revealedPostIdsRef.current = revealed;
+        forceUpdate();
+    };
+
+    const reportsSeenHandler = () => {
+        forceUpdate();
+    };
+
+    const getProfileActivityPostIds = (address: string) => {
+        const profileActivity = profileActivityRef.current[address] ?? defaultProfileActivity;
+        return [...profileActivity.posts, ...profileActivity.replies, ...profileActivity.comments];
     };
 
     const sendProfileCallHandler = (prepared: PreparedProfileCall) => {
-        if (isDesktopOnchainMode && !prepared.amount.isZero()) {
-            return Promise.resolve({ error: 'Profile edits requiring a vouched-member payment are unavailable in desktop mode.' });
-        }
-        return sendProfileCall(rpcClientRef.current!, postersAddress, prepared, inputSendingTxs, callbackUrl, webAppUrl);
+        return sendProfileCall(rpcClientRef.current!, postersAddress, prepared, getSigner());
     };
 
     const profileUpdatedHandler = async () => {
         const address = postersAddress.toLowerCase();
         const poster = postersRef.current[address];
-        if (poster) postersRef.current = { ...postersRef.current, [address]: { ...poster, fetchedAt: 0 } };
-        await getPosterPromise(address, postersRef, inputFindingPastPostsRef.current === 'indexer-api', rpcClientRef.current, indexerApiUrlRef, canUseCache());
+
+        if (poster) {
+            postersRef.current = { ...postersRef.current, [address]: { ...poster, fetchedAt: 0 } };
+        }
+
+        await getPosterPromise(address, postersRef, findPostsWithRef.current === 'indexer-api', rpcClientRef.current!, indexerApiUrlRef);
         forceUpdate();
     };
 
     const retryPostMediaHandler = async (postId: string) => {
         const post = postsRef.current[postId];
-        if (!post || !rpcClientRef.current || !hasRetryableMediaError(post)) return false;
-        await resolveNewMediaForPosts([getMedia(postId, post.media, rpcClientRef.current)], postsRef, canUseCache());
+
+        if (!post || !rpcClientRef.current) {
+            return false;
+        }
+
+        await resolveNewMediaForPosts([getPostMedia(postId, post.media, post.mediaType, rpcClientRef.current)], postsRef);
         forceUpdate();
-        return !hasRetryableMediaError(postsRef.current[postId]);
+
+        return !hasRetryablePostMediaError(postsRef.current[postId]);
     };
 
     const retryMessageMediaHandler = async (messageId: string) => {
         const message = messagesRef.current[messageId];
-        if (!message || !rpcClientRef.current || !hasRetryableMediaError(message)) return false;
-        await resolveNewMediaForMessages(
-            [getMedia(messageId, message.media, rpcClientRef.current, message.mediaPassword)],
-            postersAddress,
-            encryptedPrivateKey,
-            password,
-            messagesRef,
-            canUseCache(),
-        );
+
+        if (!message || !rpcClientRef.current) {
+            return false;
+        }
+
+        await resolveNewMediaForMessages([getMedia(messageId, message.media, message.mediaType, rpcClientRef.current, message.mediaPassword)], postersAddress, unlockKey, messagesRef);
         forceUpdate();
+
         return !hasRetryableMediaError(messagesRef.current[messageId]);
     };
 
-    const addMediaHandler = async (attachmentId: string, file: File, ipfsUrl?: string) => {
-        await setPostMediaAttachmentHandler(attachmentId, file, ipfsUrl);
+    // Looks a poster up again, for a profile picture that failed to load (or the robohash shown in its place).
+    const retryProfilePicHandler = async (address: string) => {
+        if (!rpcClientRef.current) {
+            return false;
+        }
+
+        await getPosterPromise(address, postersRef, findPostsWithRef.current === 'indexer-api', rpcClientRef.current, indexerApiUrlRef, true);
+        forceUpdate();
+
+        const poster = postersRef.current[address];
+        return !!poster && !isProfilePicUnavailable(poster);
+    };
+
+    // A post holds up to MAX_POST_MEDIA_ITEMS media, a message one.
+    const getFreeMediaSlots = (attachmentId: string) =>
+        (attachmentId.startsWith('post-') ? MAX_POST_MEDIA_ITEMS : 1) - (postMediaAttachmentsRef.current[attachmentId]?.length ?? 0);
+
+    const addMediaHandler = async (attachmentId: string, files: File[], ipfsUrl?: string) => {
+        const freeSlots = Math.max(getFreeMediaSlots(attachmentId), 0);
+
+        if (files.length > freeSlots) {
+            alert(`A post holds up to ${MAX_POST_MEDIA_ITEMS} media${freeSlots ? `, so only the first ${freeSlots} selected will be added` : ''}.`);
+        }
+
+        for (const file of files.slice(0, freeSlots)) {
+            await setPostMediaAttachmentHandler(attachmentId, file, ipfsUrl);
+        }
+
         forceUpdate();
     };
 
-    const handleSetInputCredentialsApplied = async (newValue: boolean) => {
-        setInputCredentialsApplied(newValue);
-
-        if (!newValue) {
-            return;
-        }
-
-        if (hostMessageCryptoEnabled) {
-            const response = await messageCryptoClientRef.current?.({
-                operation: 'status',
-                address: postersAddress,
-            });
-            setCredentialsInvalid(response?.result?.available ? '' : response?.error?.message || 'Desktop messaging unavailable');
-            return;
-        }
-
-        if (encryptedPrivateKey.length !== 120) {
-            setCredentialsInvalid('Key must be 120 chars');
-            return;
-        }
-
-        if (!password.length) {
-            setCredentialsInvalid('Password missing');
-            return;
-        }
-
-        try {
-            const keyData = new Uint8Array(sha3_256.array(password));
-            const privateKey = await decryptAESGCM(encryptedPrivateKey, keyData);
-            const { address: calculatedAddress } = extractPubKeyAddressFromPrivateKey(privateKey);
-
-            if (calculatedAddress !== postersAddress.toLowerCase()) {
-                setCredentialsInvalid('Key corresponds to wrong address');
-                return;
-            }
-
-            setCredentialsInvalid('');
-
-        } catch (error) {
-            setCredentialsInvalid('Invalid key or password');
-            return;
-        }
+    const scrollToTop = () => {
+        window.scrollTo({ top: 0, behavior: 'instant' });
     };
 
-    const restoreDefaultSettings = () => {
-        try {
-            resettableBrowserStorageKeys.forEach((key) => {
-                window.localStorage.removeItem(key);
-                window.sessionStorage.removeItem(key);
-            });
-        } catch {
-            // The sandboxed desktop frame may not expose browser storage.
-        }
+    const isConversationPage = pathname.startsWith('/conversation/');
 
-        // Reloading re-applies either the clean web defaults or the authoritative
-        // desktop bootstrap, without ever moving node or identity secrets into
-        // this renderer.
-        window.location.reload();
+    const moderatorAddress = postersAddress.toLowerCase();
+    // Logging in with a key or node proves you own the address (docs/moderation.md, "Verifying that you own your
+    // address"). Logging in with an address doesn't: moderator actions still work, as you sign them, but not Show.
+    const moderatorRole = sessionVerified ? getModeratorRole(moderatorAddress, postersRef.current[moderatorAddress]?.stake) : undefined;
+    const canRevealHidden = !!moderatorRole && loginMethod !== 'address';
+    const messagingDisabled = !nodeAvailable || !sessionVerified || !canUseMessages;
+
+    useEffect(() => {
+        moderatorRoleRef.current = moderatorRole;
+    }, [moderatorRole]);
+
+    const newReportGroups = moderatorRole ? countNewReportGroups(moderatorAddress, postsRef.current) : 0;
+    const showModeration = !!moderatorRole || (!!moderationConfig && getVouchesGiven(moderatorAddress).length > 0);
+
+    const appContextValue: AppContextValue = {
+        nodeUrl,
+        nodeKey,
+        nodeAccess,
+        postersAddress,
+        findPostsWith,
+        findPostsWithRef,
+        handleInputFindPostsWithToggle,
+        indexerApiUrl,
+        indexerApiUrlRef,
+        setIndexerApiUrl,
+        indexerApiUrlInvalid,
+        applyIndexerApiUrl,
+        messagingDisabled,
+        rpcClientRef,
+        noMorePastBlocks,
+
+        loginMethod,
+        sessionVerified,
+        canUseMessages,
+        webAppUrl,
+        loginNotice: initLoginNotice,
+        logoutHandler,
+        openLogin,
+
+        latestPosts,
+        latestActivity,
+        activityFeed,
+        postLatestActivityRef,
+        postsRef,
+        postersRef,
+        replyPostsTreeRef,
+        deOrphanedReplyPostsTreeRef,
+        tipsRef,
+        postTipsRef,
+        postMediaAttachmentsRef,
+        profileActivityRef,
+        notificationsRef,
+        unreadNotificationsThisVisitRef,
+        markAllNotificationsRead,
+        browserStateHistoryRef,
+        setBrowserStateHistorySettings,
+
+        latestConversationActivity,
+        conversationsRef,
+        messagesRef,
+        messageReadStatusRef,
+        unreadMessagesThisVisitRef,
+        markAllMessagesRead,
+
+        inputPostDisabled,
+        submitting,
+        submittingPost,
+        submittingLike,
+        submittingTip,
+        submittingMessage,
+        submitPostHandler,
+        submitLikeHandler,
+        submitDeletePostHandler,
+        submitMessageHandler,
+        submitMessageLikeHandler,
+        getPostLikes,
+        isPostLikedByYou,
+        retryPostMediaHandler,
+        requestPostContent,
+        retryMessageMediaHandler,
+        retryProfilePicHandler,
+
+        handleOpenLikesModal,
+        handleOpenTipsModal,
+        handleOpenSendTipModal,
+        handleOpenAddMediaModal,
+        handleOpenRpcMakePostModal,
+        handleOpenRpcSendMessageModal,
+        handleExpandImageModal,
+        handleSubmitPubkeyModal,
+        lookUpPubkey,
+        handleOpenEditProfileModal,
+
+        moderatorRole,
+        canRevealHidden,
+        handleOpenModerationSheet,
+        revealedPostIdsRef,
+        revealPostHandler,
+        concealPostHandler,
+        getProfileActivityPostIds,
+        reportsSeenHandler,
     };
 
     return (
-        <main
-            className={`mx-auto flex h-full w-full ${isDesktopOnchainMode ? 'max-w-none flex-col px-4 py-3' : 'max-w-[1880px] flex-row justify-center gap-4 px-4 py-3'}`}
-            style={isDesktopOnchainMode ? { width: '100%', maxWidth: '100%' } : undefined}
-        >
-            {!isDesktopOnchainMode && (
-                <div className="hidden lg:flex flex-none justify-end">
-                    <div className="w-[280px] min-w-[280px] ml-2 mr-1 flex flex-col">
-                        <div className="text-[28px] mb-3">
-                            <Link to="/">idena.social</Link>
-                        </div>
-                        <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} variant="sidebar" />
-                        <div className="mb-4" />
-                        <div className="mb-4 text-[14px]">
-                            <div className="flex flex-col">
-                                <div className="flex flex-row mb-2 gap-1">
-                                    <p className="w-13 flex-none text-right">Rpc url:</p>
-                                    <input className="flex-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted" disabled={inputNodeApplied} value={inputNodeUrl} onChange={e => setInputNodeUrl(e.target.value)} />
-                                </div>
-                                <div className="flex flex-row mb-1 gap-1">
-                                    <p className="w-13 flex-none text-right">Api key:</p>
-                                    <input className="flex-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted" disabled={inputNodeApplied} value={inputNodeKey} onChange={e => setInputNodeKey(e.target.value)} />
-                                </div>
-                                {!nodeAvailable && <p className="ml-14 text-[11px] text-danger">Node Unavailable. Please try again.</p>}
-                            </div>
-                            <div className="flex flex-row">
-                                <button className={`h-7 w-16 ml-14 mt-1 inset-ring inset-ring-line hover:bg-surface-hover cursor-pointer ${inputNodeApplied ? 'bg-surface' : 'bg-line'}`} onClick={() => setInputNodeApplied(!inputNodeApplied)}>{inputNodeApplied ? 'Change' : 'Apply!'}</button>
-                                {!inputNodeApplied && <p className="w-18 ml-1.5 mt-1 text-ink-muted text-[11px]/3.5">Apply changes to take effect</p>}
-                            </div>
-                            {isDesktopOnchainMode && (
-                                <p className="ml-14 mt-1 text-[11px] text-ink-muted">
-                                Embedded in idena-desktop. Uses your current node settings and defaults to on-chain RPC only.
-                                </p>
-                            )}
-                        </div>
-                        <hr className="mb-3 text-ink-muted" />
-                        <div className="flex flex-col mb-6">
-                            <p>Make posts with:</p>
-                            <div className="flex flex-row gap-2">
-                                <input id="useRpc" type="radio" name="useRpc" value="rpc" checked={inputSendingTxs === 'rpc'} onChange={handleInputSendingTxsToggle} />
-                                <label htmlFor="useRpc" className="flex-none text-right">RPC</label>
-                            </div>
-                            {inputSendingTxs === 'rpc' && viewOnlyNode && <p className="ml-4.5 text-[11px] text-danger">Your RPC is View-Only. Posting, liking, and tipping are disabled until the node exposes a writable account.</p>}
-                            {!isDesktopOnchainMode && (
-                                <div className="flex flex-row gap-2">
-                                    <input id="notUseRpc" type="radio" name="useRpc" value="idena-app" checked={inputSendingTxs === 'idena-app'} onChange={handleInputSendingTxsToggle} />
-                                    <label htmlFor="notUseRpc" className="flex-none text-right">Use Idena App</label>
-                                </div>
-                            )}
-                            {!isDesktopOnchainMode && inputSendingTxs === 'idena-app' && (
-                                <div className="flex flex-col ml-5 text-[14px]">
-                                    <p className="mb-1">Your Idena Address:</p>
-                                    <input className="flex-1 mb-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted" disabled={inputPostersAddressApplied} value={inputPostersAddress} onChange={e => setInputPostersAddress(e.target.value)} />
-                                    {postersAddressInvalid && <p className="text-[11px] text-danger">Invalid address. (Posting, liking, tipping is disabled)</p>}
-                                    <div className="flex flex-row">
-                                        <button className={`h-7 w-16 mt-1 inset-ring inset-ring-line hover:bg-surface-hover cursor-pointer ${inputPostersAddressApplied ? 'bg-surface' : 'bg-line'}`} onClick={() => setInputPostersAddressApplied(!inputPostersAddressApplied)}>{inputPostersAddressApplied ? 'Change' : 'Apply'}</button>
-                                        {!inputPostersAddressApplied && <p className="w-18 ml-1.5 mt-1 text-ink-muted text-[11px]/3.5">Apply changes to take effect</p>}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                        <hr className="mb-3 text-ink-muted" />
-                        <div className="flex flex-col mb-6">
-                            <p>Find posts with:</p>
-                            <div className="flex flex-row gap-2">
-                                <input id="findPastPostsWith" type="radio" name="inputFindingPastPosts" value="rpc" checked={inputFindingPastPosts === 'rpc'} onChange={handleInputFindingPastPostsToggle} />
-                                <label htmlFor="findPastPostsWith" className="flex-none text-right">RPC</label>
-                            </div>
-                            <div className="flex flex-row gap-2">
-                                <input id="notUseFindPastBlocksWithTxsApi" type="radio" name="inputFindingPastPosts" value="indexer-api" checked={inputFindingPastPosts === 'indexer-api'} onChange={handleInputFindingPastPostsToggle} />
-                                <label htmlFor="notUseFindPastBlocksWithTxsApi" className="flex-none text-right">Use official Idena indexer fallback</label>
-                                <span
-                                    className="mt-[1px] text-[11px] text-ink-muted hover:cursor-help"
-                                    title="This option only helps read older history. It calls the official Idena indexer at https://api.idena.io when your own node RPC does not return enough past posts. Posting, liking, tipping and image uploads still use your own node RPC."
-                                >
-                                ⓘ
-                                </span>
-                            </div>
-                            {isDesktopOnchainMode && inputFindingPastPosts === 'indexer-api' && (
-                                <div className="flex flex-col ml-5 text-[14px]">
-                                    <p className="text-[11px] text-ink-muted">
-                                    Official fallback reader:
-                                    </p>
-                                    <input
-                                        className="flex-1 mb-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted"
-                                        disabled={true}
-                                        value={officialIndexerApiUrl}
-                                        readOnly={true}
-                                    />
-                                    <p className="text-[11px] text-ink-muted">
-                                    Read-only fallback for older posts. Posting still uses your node RPC.
-                                    </p>
-                                </div>
-                            )}
-                            {!isDesktopOnchainMode && inputFindingPastPosts === 'indexer-api' && (
-                                <div className="flex flex-col ml-5 text-[14px]">
-                                    <div className="flex flex-row gap-1">
-                                        <p className="mb-1 w-13 flex-none text-right">Api Url:</p>
-                                        <input className="flex-1 mb-1 py-0.5 px-1 outline-1 text-[11px] placeholder:text-ink-muted" disabled={inputIdenaIndexerApiUrlApplied} value={inputIdenaIndexerApiUrl} onChange={e => setInputIdenaIndexerApiUrl(e.target.value)} />
-                                    </div>
-                                    {indexerApiUrlInvalid && <p className="ml-14 text-[11px] text-danger">Invalid Api Url.</p>}
-                                    <div className="flex flex-row">
-                                        <button className={`h-7 w-16 mt-1 inset-ring inset-ring-line hover:bg-surface-hover cursor-pointer ${inputIdenaIndexerApiUrlApplied ? 'bg-surface' : 'bg-line'}`} onClick={() => setInputIdenaIndexerApiUrlApplied(!inputIdenaIndexerApiUrlApplied)}>{inputIdenaIndexerApiUrlApplied ? 'Change' : 'Apply'}</button>
-                                        {!inputIdenaIndexerApiUrlApplied && <p className="w-18 ml-1.5 mt-1 text-ink-muted text-[11px]/3.5">Apply changes to take effect</p>}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                        <div className="mb-3 text-ink-muted">
-                            <hr />
-                            <div className="flex flex-row gap-1">
-                                <p className="my-1 text-[14px]"><a className="hover:underline" href={termsOfServiceUrl} target="_blank" rel="noopener noreferrer">Terms of Service</a></p>
-                                <p className="text-[14px]/7">|</p>
-                                <p className="my-1 text-[14px]"><a className="hover:underline" href={attributionsUrl} target="_blank" rel="noopener noreferrer">Attributions</a></p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-            <div className="min-w-0 flex-1">
-                <div
-                    className={`mx-auto w-full ${isDesktopOnchainMode ? 'max-w-[1480px]' : 'max-w-[1080px]'}`}
-                    style={isDesktopOnchainMode ? { width: '100%', maxWidth: '1480px' } : undefined}
-                >
-                    {isDesktopOnchainMode && (
-                        <DesktopNavigation messagesReady={hostMessageCryptoEnabled && !messageSettingsInvalid} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} />
-                    )}
-                    {!isDesktopOnchainMode && (
-                        <div className="lg:hidden mb-3">
-                            <div className="text-[26px] mb-1">
-                                <Link to="/">idena.social</Link>
-                            </div>
-                            <div className="flex flex-row gap-3">
-                                <div className="min-w-8">
-                                    <button type="button" aria-label="Toggle menu" aria-expanded={mobileMenuOpen} className="rounded-full px-3 py-2 hover:bg-surface-hover" onClick={() => setMobileMenuOpen(!mobileMenuOpen)}>Menu</button>
-                                </div>
-                                <div className="flex flex-row gap-1 whitespace-nowrap">
-                                    <p className="my-1 text-[14px]"><a className="hover:underline" href={termsOfServiceUrl} target="_blank" rel="noopener noreferrer">Terms of Service</a></p>
-                                    <p className="text-[14px]/7">|</p>
-                                    <p className="my-1 text-[14px]"><a className="hover:underline" href={attributionsUrl} target="_blank" rel="noopener noreferrer">Attributions</a></p>
-                                </div>
-                            </div>
-                            {mobileMenuOpen && (
-                                <div className="mt-2 mb-4">
-                                    <MenuComponent postersAddress={postersAddress} unreadPostActivities={unreadPostActivities} unreadMessages={unreadMessages} variant="sidebar" />
-                                </div>
-                            )}
-                        </div>
-                    )}
-                    {flashNotice && (
-                        <div
-                            className={`mb-3 flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-[14px] ${
-                                flashNotice.type === 'error'
-                                    ? 'border-red-400/40 bg-red-500/10 text-danger'
-                                    : flashNotice.type === 'success'
-                                        ? 'border-green-400/40 bg-green-500/10 text-tip'
-                                        : 'border-amber-400/40 bg-amber-500/10 text-amber-800'
-                            }`}
-                            role="status"
-                            aria-live="polite"
-                        >
-                            <p>{flashNotice.text}</p>
-                            <button
-                                className="cursor-pointer text-[12px] font-semibold uppercase tracking-wide text-inherit opacity-80 hover:opacity-100"
-                                onClick={clearFlashNotice}
-                            >
-                            Dismiss
-                            </button>
-                        </div>
-                    )}
-                    <div className={`mb-3 rounded-md border px-4 py-3 text-[13px] ${activeSocialContract.legacy ? 'border-amber-400/40 bg-amber-500/10 text-amber-800' : 'border-line bg-surface text-ink'}`}>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <p>
-                                <strong>Contract target:</strong> {activeSocialContract.label}
-                            </p>
-                            <a
-                                className="text-accent hover:underline"
-                                href={`https://scan.idena.io/contract/${activeSocialContract.address}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                            >
-                            scan
+        <div className={`flex ${isConversationPage ? 'min-h-dvh' : 'min-h-screen'} w-full justify-center`}>
+            {!isDesktopOnchainMode && <header className="hidden flex-none sm:block">
+                <div className="sticky top-0 flex h-dvh w-[88px] flex-col overflow-y-auto overscroll-contain no-scrollbar px-2 xl:w-[275px] xl:px-3">
+                    <Link to="/" aria-label="Idena Social" title="Idena Social" onClick={scrollToTop} className="mt-0.5 flex justify-center xl:justify-start">
+                        <span className="flex h-16 items-center gap-3 px-2.5 short:h-12 xl:pr-5">
+                            <span className="size-11 short:size-9 flex-none overflow-hidden rounded-full"><img className="size-full" src={IdenaLogo} alt="" /></span>
+                            <span className="hidden text-[26px]/8 font-extrabold xl:inline">Idena Social</span>
+                        </span>
+                    </Link>
+                    <MenuComponent loggedIn={loginMethod !== 'none'} postersAddress={postersAddress} unreadNotifications={unreadNotifications} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} variant="sidebar" />
+                    <section className="mt-14 hidden flex-none xl:block" aria-label="Blockchain">
+                        <ScanBlocksComponent
+                            currentBlockCaptured={currentBlockCaptured}
+                            scanningPastBlocks={scanningPastBlocks}
+                            setScanningPastBlocks={setScanningPastBlocks}
+                            noMorePastBlocks={noMorePastBlocks}
+                            pastBlockCaptured={pastBlockCaptured}
+                            nodeAvailable={nodeAvailable}
+                            variant="card"
+                        />
+                    </section>
+                    <div className="mt-auto">
+                        {sessionVerified && <AccountComponent address={postersAddress} poster={postersRef.current[postersAddress.toLowerCase()]} loginMethod={loginMethod} onLogout={isDesktopOnchainMode ? undefined : logoutHandler} variant="sidebar" />}
+                        <footer className="flex justify-center py-3 text-center text-[13px]/4 border-t border-line text-ink-muted xl:justify-start xl:px-4 xl:text-left">
+                            <a className="flex flex-col items-center gap-1 hover:underline xl:flex-row xl:gap-1.5" href={termsOfServiceUrl} target="_blank" rel="noopener noreferrer">
+                                <DocumentIcon className="size-4 flex-none" />
+                                Terms of Service
                             </a>
-                            <button
-                                className="rounded-sm bg-surface px-2 py-1 text-[12px] hover:bg-surface-hover"
-                                onClick={() => setAdvancedContractControlsOpen(!advancedContractControlsOpen)}
-                            >
-                                {advancedContractControlsOpen ? 'Hide advanced contract target' : 'Advanced contract target'}
-                            </button>
+                        </footer>
+                    </div>
+                </div>
+            </header>}
+            <main className={`${isConversationPage ? 'flex min-h-dvh flex-col' : 'min-h-screen'} w-full min-w-0 ${isDesktopOnchainMode ? 'max-w-[900px] pb-0' : 'max-w-[600px] pb-[calc(53px+env(safe-area-inset-bottom))]'} border-line [--sticky-top:85px] sm:border-x sm:pb-0 lg:[--sticky-top:0px]`}>
+                {isDesktopOnchainMode && <DesktopNavigation messagesReady={desktopCryptoAvailable} unreadNotifications={unreadNotifications} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} />}
+                {!isDesktopOnchainMode && <div className="sticky top-0 z-20 h-(--sticky-top) bg-canvas/90 backdrop-blur-md lg:hidden">
+                    <div className="flex gap-3 border-b border-line px-4 py-3">
+                        <a className="flex-none" href={currentAd?.url ?? defaultAd.url} target="_blank" rel="noopener noreferrer">
+                            <img className="size-10 rounded-lg bg-surface object-cover" src={currentAd?.thumb ?? defaultAd.thumb} alt={currentAd?.title ?? defaultAd.title} />
+                        </a>
+                        <div className="min-w-0 flex-1 text-[15px]/5">
+                            <div className="flex items-baseline gap-2">
+                                <p className="min-w-0 flex-1 truncate font-bold">{currentAd?.title ?? defaultAd.title}</p>
+                                <p className="flex-none text-[13px] text-ink-muted">Ad</p>
+                            </div>
+                            <p className="truncate">{currentAd?.desc ?? defaultAd.desc}</p>
+                            <a className="block w-fit max-w-full truncate text-link hover:underline" href={currentAd?.url ?? defaultAd.url} target="_blank" rel="noopener noreferrer">{currentAd?.url ?? defaultAd.url}</a>
                         </div>
-                        {activeSocialContract.legacy && (
-                            <p className="mt-2 text-[12px]">
-                            Legacy target is active. Posts, likes, tips, copied transactions, and fee estimates go to this old contract until you switch back to the current contract.
-                            </p>
-                        )}
-                        {advancedContractControlsOpen && (
-                            <div className="mt-3 border-t border-line pt-3">
-                                <p className="text-[12px] text-ink-muted">
-                                Use this only when you deliberately want to call an old idena.social contract. Old contracts can have different behavior and may not be where normal users expect new posts.
-                                </p>
-                                <label className="mt-2 flex items-start gap-2 text-[12px]">
-                                    <input
-                                        className="mt-0.5"
-                                        type="checkbox"
-                                        checked={legacyContractRiskAccepted}
-                                        onChange={(event) => setLegacyContractRiskAccepted(event.target.checked)}
-                                    />
-                                    <span>I understand this can send on-chain calls to a legacy contract.</span>
-                                </label>
-                                <div className="mt-2 flex flex-wrap items-center gap-2">
-                                    <select
-                                        className="min-w-[260px] rounded-sm border border-line-strong bg-surface px-2 py-1 text-[12px] text-ink"
-                                        value={inputSocialContractId}
-                                        onChange={(event) => setInputSocialContractId(event.target.value as SocialContractId)}
-                                    >
-                                        {SOCIAL_CONTRACTS.map((contract) => (
-                                            <option key={contract.id} value={contract.id}>
-                                                {contract.label} - {contract.address}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button
-                                        className="rounded-sm bg-surface px-3 py-1 text-[12px] hover:bg-surface-hover"
-                                        onClick={handleApplySocialContract}
-                                    >
-                                    Apply contract target
-                                    </button>
+                    </div>
+                </div>}
+                {!isDesktopOnchainMode && <div className="flex h-[53px] items-center border-b border-line px-4 sm:hidden">
+                    <Link to="/" onClick={scrollToTop} className="flex items-center gap-3">
+                        <span className="size-8 flex-none overflow-hidden rounded-full"><img className="size-full" src={IdenaLogo} alt="" /></span>
+                        <span className="text-[19px] font-extrabold">Idena Social</span>
+                    </Link>
+                    <a className="ml-auto flex items-center gap-1.5 text-[13px]/4 text-ink-muted hover:underline" href={termsOfServiceUrl} target="_blank" rel="noopener noreferrer">
+                        <DocumentIcon className="size-4 flex-none" />
+                        Terms of Service
+                    </a>
+                </div>}
+                <div className="xl:hidden">
+                    <ScanBlocksComponent
+                        currentBlockCaptured={currentBlockCaptured}
+                        scanningPastBlocks={scanningPastBlocks}
+                        setScanningPastBlocks={setScanningPastBlocks}
+                        noMorePastBlocks={noMorePastBlocks}
+                        pastBlockCaptured={pastBlockCaptured}
+                        nodeAvailable={nodeAvailable}
+                        variant="compact"
+                    />
+                </div>
+                <AppContext value={appContextValue}>
+                    <Outlet />
+                </AppContext>
+                {!['/settings', '/login'].includes(pathname) && <div>
+                    <ScanBlocksComponent
+                        currentBlockCaptured={currentBlockCaptured}
+                        scanningPastBlocks={scanningPastBlocks}
+                        setScanningPastBlocks={setScanningPastBlocks}
+                        noMorePastBlocks={noMorePastBlocks}
+                        pastBlockCaptured={pastBlockCaptured}
+                        nodeAvailable={nodeAvailable}
+                        variant="row"
+                    />
+                </div>}
+            </main>
+            {!isDesktopOnchainMode && <aside className="hidden w-[290px] flex-none -translate-x-5 lg:ml-6 lg:block xl:ml-8 xl:w-[350px]">
+                <div className="sticky top-0 flex h-screen flex-col gap-3 pt-[22px] pb-3">
+                    <div className="flex min-h-0 flex-col gap-4 overflow-y-auto scrollbar-thin">
+                        <section className="flex-none overflow-hidden" aria-label="Sponsored">
+                            <a className="mx-4 block" href={currentAd?.url ?? defaultAd.url} target="_blank" rel="noopener noreferrer">
+                                <img className="aspect-square w-full rounded-2xl border border-line bg-surface object-cover" src={currentAd?.media ?? defaultAd.media} alt={currentAd?.title ?? defaultAd.title} />
+                            </a>
+                            <div className="px-4 pt-3 text-[15px]/5">
+                                <p className="font-bold">{currentAd?.title ?? defaultAd.title}</p>
+                                <p>{currentAd?.desc ?? defaultAd.desc}</p>
+                                <a className="block w-fit max-w-full truncate text-link hover:underline" href={currentAd?.url ?? defaultAd.url} target="_blank" rel="noopener noreferrer">{currentAd?.url ?? defaultAd.url}</a>
+                            </div>
+                            <div className="grid grid-cols-2 gap-4 px-4 pt-3 pb-4 text-[13px]/5">
+                                <div className="min-w-0">
+                                    <p className="text-ink-muted">Sponsored by</p>
+                                    <a className="flex items-center gap-1.5 hover:underline" href={`https://scan.idena.io/address/${currentAd?.author}`} target="_blank" rel="noopener noreferrer">
+                                        <img className="size-5 flex-none rounded-full bg-surface" src={`https://robohash.org/${currentAd?.author}?set=set1`} alt="" />
+                                        <span className="truncate font-bold">{getDisplayAddress(currentAd?.author || '')}</span>
+                                    </a>
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="text-ink-muted">Burnt, in 24 hr</p>
+                                    <p className="truncate font-bold">{currentAd?.burnAmount} iDNA</p>
                                 </div>
                             </div>
-                        )}
+                        </section>
                     </div>
-                    <Outlet
-                        context={{
-                            inputNodeApplied,
-                            inputNodeUrl,
-                            setInputNodeUrl,
-                            nodeAvailable,
-                            inputNodeKey,
-                            setInputNodeKey,
-                            setInputNodeApplied,
-                            inputSendingTxs,
-                            webAppUrl,
-                            setWebAppUrl,
-                            handleInputSendingTxsToggle,
-                            viewOnlyNode,
-                            inputPostersAddressApplied,
-                            inputPostersAddress,
-                            setInputPostersAddress,
-                            postersAddressInvalid,
-                            setInputPostersAddressApplied,
-                            inputFindingPastPosts,
-                            handleInputFindingPastPostsToggle,
-                            inputIdenaIndexerApiUrlApplied,
-                            inputIdenaIndexerApiUrl,
-                            setInputIdenaIndexerApiUrl,
-                            indexerApiUrlInvalid,
-                            setInputIdenaIndexerApiUrlApplied,
-                            embeddedDesktopOnchainMode: isDesktopOnchainMode,
-                            hostMessageCryptoEnabled,
-                            officialIndexerApiUrl,
-                            currentBlockCaptured,
-                            latestPosts,
-                            latestActivity,
-                            postLatestActivityRef,
-                            postsRef,
-                            postersRef,
-                            replyPostsTreeRef,
-                            deOrphanedReplyPostsTreeRef,
-                            discussPrefix,
-                            messagePrefix,
-                            scanningPastBlocks,
-                            setScanningPastBlocks,
-                            noMorePastBlocks,
-                            pastBlockCaptured,
-                            SET_NEW_POSTS_ADDED_DELAY,
-                            inputPostDisabled,
-                            copyPostTxHandler,
-                            submitPostHandler,
-                            submitLikeHandler,
-                            copyMessageTxHandler,
-                            submitMessageHandler,
-                            submitMessageLikeHandler,
-                            submittingPost,
-                            submittingLike,
-                            submittingTip,
-                            submittingMessage,
-                            browserStateHistoryRef,
-                            setBrowserStateHistorySettings,
-                            handleOpenLikesModal,
-                            handleOpenTipsModal,
-                            handleOpenSendTipModal,
-                            handleOpenAddMediaModal,
-                            handleOpenRpcMakePostModal,
-                            handleOpenRpcSendMessageModal,
-                            handleOpenEditProfileModal,
-                            retryPostMediaHandler,
-                            retryMessageMediaHandler,
-                            handleExpandImageModal,
-                            handleSubmitPubkeyModal,
-                            tipsRef,
-                            postTipsRef,
-                            setPostMediaAttachmentHandler,
-                            postMediaAttachmentsRef,
-                            makePostsWith: inputSendingTxs,
-                            estimatePostCostHandler,
-                            mainComposerCostEstimate,
-                            setMainComposerCostEstimate,
-                            mainComposerCostEstimateError,
-                            setMainComposerCostEstimateError,
-                            mainComposerCostEstimateLoading,
-                            setMainComposerCostEstimateLoading,
-                            desktopBootstrap,
-                            activeSocialContract,
-                            activeContractAddress,
-                            rpcClientRef,
-                            encryptedPrivateKey,
-                            setEncryptedPrivateKey,
-                            password,
-                            setPassword,
-                            inputCredentialsApplied,
-                            credentialsInvalid,
-                            handleSetInputCredentialsApplied,
-                            restoreDefaultSettings,
-                            zeroAddress,
-                            latestConversationActivity,
-                            postersAddress,
-                            conversationsRef,
-                            messagesRef,
-                            messageSettingsInvalid,
-                            findPostsWithRef: inputFindingPastPostsRef,
-                            indexerApiUrlRef,
-                            profileActivityRef,
-                            postActivityRef,
-                            unreadPostActivityThisVisitRef,
-                            messageReadStatusRef,
-                            unreadMessagesThisVisitRef,
-                        }}
-                    />
-                    {pathname !== '/settings' && (
-                        <div className="mb-5">
-                            <ScanBlocksComponent
-                                currentBlockCaptured={currentBlockCaptured}
-                                scanningPastBlocks={scanningPastBlocks}
-                                setScanningPastBlocks={setScanningPastBlocks}
-                                noMorePastBlocks={noMorePastBlocks}
-                                pastBlockCaptured={pastBlockCaptured}
-                                nodeAvailable={nodeAvailable}
-                                variant="row"
-                            />
-                        </div>
-                    )}
-                    {pathname !== '/settings' && (
-                        <div className="sticky bottom-4 text-right">
-                            <ScrollToTopButtonComponent />
-                        </div>
-                    )}
+                    <div className="mt-auto flex flex-none items-center px-4 pb-3">
+                        <ScrollToTopButtonComponent variant="fab" />
+                    </div>
                 </div>
-            </div>
+            </aside>}
+            {!isDesktopOnchainMode && <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-canvas/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:hidden">
+                <MenuComponent loggedIn={loginMethod !== 'none'} postersAddress={postersAddress} unreadNotifications={unreadNotifications} unreadMessages={unreadMessages} showModeration={showModeration} newReportGroups={newReportGroups} variant="bottom" />
+            </div>}
+            <ScrollToTopButtonComponent variant="fab" className="fixed right-4 bottom-[calc(69px+env(safe-area-inset-bottom))] z-30 sm:bottom-6 lg:hidden" />
             <div onClick={(e) => e.stopPropagation()}>
                 <Modal
                     isOpen={!!modalOpen} 
-                    onRequestClose={() => finishMessageFeeConfirmation(false)}
-                    overlayClassName={modalClassNames.overlay}
-                    className={modalClassNames.content}
+                    onRequestClose={closeModal}
+                    overlayClassName={modalOpen === 'expandImage' ? modalExpandImageClassNames.overlay : modalClassNames.overlay}
+                    className={modalOpen === 'expandImage' ? modalExpandImageClassNames.content : modalClassNames.content}
                 >
-                    <button type="button" aria-label="Close" title="Close" className="sticky top-2 z-10 mt-2 ml-2 -mb-11 flex size-9 cursor-pointer items-center justify-center rounded-full hover:bg-ink/10" onClick={() => finishMessageFeeConfirmation(false)}><CloseIcon className="size-5" /></button>
-                    {modalOpen === 'messageFee'  && messageFeeQuote && (
-                        <div className="w-full sm:w-[500px] px-3 text-center">
-                            <p className="mb-2">Confirm message fee</p>
-                            <p>Maximum message fee: {messageFeeQuote.maxFee} IDNA</p>
-                            {messageFeeQuote.remainingUploads > 0 && <p className="mt-2">Plus storage fees for {messageFeeQuote.remainingUploads} encrypted {messageFeeQuote.remainingUploads === 1 ? 'file' : 'files'}.</p>}
-                            <button className="my-3 px-3 py-1 bg-surface hover:bg-surface-hover cursor-pointer" onClick={() => finishMessageFeeConfirmation(true)}>Send message</button>
-                        </div>
-                    )}
+                    <button type="button" aria-label="Close" title="Close" className={`z-10 flex size-9 cursor-pointer items-center justify-center rounded-full ${modalOpen === 'expandImage' ? modalExpandImageClassNames.closeButton : modalClassNames.closeButton}`} onClick={closeModal}>
+                        <CloseIcon className="size-5" />
+                    </button>
+                    {modalOpen === 'messageFee' && messageFeeQuote && <div className="flex w-full max-w-[500px] flex-col gap-3 px-5 pb-5 pt-4 text-[15px]">
+                        <h2 className="text-[18px] font-bold">Confirm message fee</h2>
+                        <p>Maximum message fee: {messageFeeQuote.maxFee} IDNA</p>
+                        {messageFeeQuote.remainingUploads > 0 && <p>Plus storage fees for {messageFeeQuote.remainingUploads} encrypted {messageFeeQuote.remainingUploads === 1 ? 'file' : 'files'}.</p>}
+                        <button type="button" className="btn-primary h-9 self-start px-4" onClick={() => finishMessageFeeConfirmation(true)}>Send message</button>
+                    </div>}
                     {modalOpen === 'likes' && <ModalLikesTipsComponent heading={'Likes'} modalItemsRef={modalLikePostsRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'tips' && <ModalLikesTipsComponent heading={'Tips'} modalItemsRef={modalTipsRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'sendTip' && <ModalSendTipComponent modalSendTipRef={modalSendTipRef} idenaWalletBalance={idenaWalletBalance} submitSendTipHandler={submitSendTipHandler} closeModal={() => setModalOpen('')} />}
-                    {modalOpen === 'addMedia' && <ModalAddMediaComponent modalAddMediaRef={modalAddMediaRef} addMediaHandler={addMediaHandler} rpcClient={rpcClientRef.current!} postersAddress={postersAddress} makePostsWith={inputSendingTxs} closeModal={() => setModalOpen('')} />}
-                    {modalOpen === 'rpcMakePost' && <ModalRpcMakePostComponent modalRpcMakePostRef={modalRpcMakePostRef} submitPostHandler={submitPostHandler} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'addMedia' && <ModalAddMediaComponent modalAddMediaRef={modalAddMediaRef} freeSlots={getFreeMediaSlots(modalAddMediaRef.current)} addMediaHandler={addMediaHandler} rpcClient={rpcClientRef.current!} postersAddress={postersAddress} loginMethod={loginMethod} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'rpcMakePost' && <ModalRpcMakePostComponent modalRpcMakePostRef={modalRpcMakePostRef} estimatePostCostHandler={estimatePostCostHandler} submitPostHandler={submitPostHandler} postersAddress={postersAddress} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'rpcSendMessage' && <ModalRpcSendMessageComponent modalRpcSendMessageRef={modalRpcSendMessageRef} submitMessageHandler={submitMessageHandler} closeModal={() => setModalOpen('')} />}
                     {modalOpen === 'expandImage' && <ModalExpandImageComponent modalExpandImageRef={modalExpandImageRef} />}
-                    {modalOpen === 'submitPubKey' && <ModalSubmitPubKeyComponent modalSubmitPubkeyRef={modalSubmitPubKeyRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
-                    {modalOpen === 'editProfile' && rpcClientRef.current && <ModalEditProfileComponent rpcClient={rpcClientRef.current} postersAddress={postersAddress} makePostsWith={inputSendingTxs} sendProfileCallHandler={sendProfileCallHandler} profileUpdatedHandler={profileUpdatedHandler} />}
+                    {modalOpen === 'submitPubkey' && <ModalSubmitPubkeyComponent modalSubmitPubkeyRef={modalSubmitPubkeyRef} postersRef={postersRef} closeModal={() => setModalOpen('')} />}
+                    {modalOpen === 'moderation' && <ModalModerationComponent
+                        request={modalModerationRef.current}
+                        rpcClient={rpcClientRef.current!}
+                        postersAddress={postersAddress}
+                        useIndexer={findPostsWithRef.current === 'indexer-api'}
+                        indexerApiUrlRef={indexerApiUrlRef}
+                        postersRef={postersRef}
+                        postsRef={postsRef}
+                        profileActivityPostIds={getProfileActivityPostIds}
+                        moderatorRole={moderatorRole}
+                        signsInWebApp={loginMethod === 'address'}
+                        sendModerationCallHandler={sendModerationCallHandler}
+                        moderationChangedHandler={moderationChangedHandler}
+                        closeModal={closeModal}
+                        lockModal={(locked) => {
+                            modalLockedRef.current = locked;
+                        }}
+                    />}
+                    {modalOpen === 'editProfile' && <ModalEditProfileComponent rpcClient={rpcClientRef.current!} postersAddress={postersAddress} loginMethod={loginMethod} sendProfileCallHandler={sendProfileCallHandler} profileUpdatedHandler={profileUpdatedHandler} />}
                 </Modal>
             </div>
-        </main>
+        </div>
     );
 };
 

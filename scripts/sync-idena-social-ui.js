@@ -2,6 +2,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const {buildSync} = require('../vendor/idena.social-ui/node_modules/esbuild')
 
 const rootDir = path.resolve(__dirname, '..')
 const sourceDir = path.join(rootDir, 'vendor', 'idena.social-ui', 'dist')
@@ -31,5 +32,20 @@ if (!fs.existsSync(sourceDir)) {
 
 fs.rmSync(targetDir, {recursive: true, force: true})
 copyRecursive(sourceDir, targetDir)
+
+// Package the same pinned message format for main-process decryption. Keep the
+// identity key out of the embedded browser and avoid a second crypto protocol.
+buildSync({
+  entryPoints: [path.join(rootDir, 'main', 'idena-social-v7-entry.js')],
+  outfile: path.join(rootDir, 'main', 'idena-social-v7-bundle.js'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  legalComments: 'eof',
+  banner: {
+    js: '// Generated from pinned idena.social-ui v17.0.1; do not edit.',
+  },
+})
 
 console.log(`Synced idena.social UI to ${targetDir}`)

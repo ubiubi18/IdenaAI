@@ -1,55 +1,36 @@
-import { useEffect, useReducer, type FocusEventHandler } from 'react';
-import { getChildPostIds, breakingChanges, hasRetryableMediaError, type Post, type PostTips, type Poster } from '../logic/asyncUtils';
-import { getDisplayAddress, getDisplayAddressShort, getDisplayDateTime, getDisplayFullDate, getDisplayTimeAgo, getDisplayTipAmount, getIdentityStatus, getMessageLines, getProfilePic, getShortDisplayTipAmount, likeEmoji } from '../logic/utils';
-import { initDomSettings, initPostOutletDomSettings, initProfileRepliesDomSettings, type BrowserStateHistorySettings, type MouseEventLocal, type PostDomSettings, type PostMediaAttachment } from '../App.exports';
-import { useLocation, useNavigate } from 'react-router';
-import { readDesktopBootstrap } from '../logic/desktopBootstrap';
-import { useInfiniteScroll } from '../logic/useInfiniteScroll';
-import ObjectUrlImageComponent from './ObjectUrlImageComponent';
+import { Fragment, useEffect, useReducer, type FocusEventHandler, type ReactNode } from 'react';
+import { getChildPostIds, getPostMediaItems, hasRetryablePostMediaError, isPostMediaPending, isPostTextPending, type Post } from '../logic/asyncUtils';
+import * as preV7 from '../logic/preV7';
+import MediaGalleryComponent from './MediaGalleryComponent';
 import MediaRetryButtonComponent from './MediaRetryButtonComponent';
+import { getDisplayAddress, getDisplayAddressShort, getDisplayDateTime, getDisplayFullDate, getDisplayTimeAgo, getDisplayTipAmount, getIdentityStatus, getMessageLines, getProfilePic, getShortDisplayTipAmount, withMovedMediaAttachment, withoutMediaAttachment } from '../logic/utils';
+import { countPostMediaNotShown, MAX_POST_MEDIA_ITEMS } from '../logic/media';
+import { discussPrefix, initDomSettings, initPostOutletDomSettings, initProfileRepliesDomSettings, SET_NEW_POSTS_ADDED_DELAY, showNeedsProofNotice, type MouseEventLocal, type PostDomSettings } from '../App.exports';
+import { useAppContext } from '../AppContext';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { useInfiniteScroll } from '../logic/useInfiniteScroll';
+import { getDisplayTopic, getTopicFromChannelId } from '../logic/topics';
+import ObjectUrlImageComponent from './ObjectUrlImageComponent';
 import ComposerToolbarComponent from './ComposerToolbarComponent';
-import { CloseIcon, HeartIcon, ReplyIcon, TipIcon } from './icons';
+import LoginPromptComponent from './LoginPromptComponent';
+import { CloseIcon, HeartIcon, ReplyIcon, TipIcon, TopicsIcon } from './icons';
+import { getPlaceholderText, getPostHiddenStatus, getTransactionBan } from '../logic/moderation';
+import { createPostDisplayResolverFromRefs } from '../logic/postDisplay';
+import OwnBanNoticeComponent from './OwnBanNoticeComponent';
+import PostMenuComponent from './PostMenuComponent';
+import PendingPostContentComponent from './PendingPostContentComponent';
 
 const avatarClassName = 'flex-none cursor-pointer rounded-full bg-surface object-cover hover:opacity-85';
 const actionButtonClassName = 'inline-flex size-[34px] flex-none cursor-pointer items-center justify-center rounded-full';
 const actionCountClassName = '-ml-0.5 cursor-pointer pr-3 hover:underline';
 const commentActionButtonClassName = 'inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-full';
 
-function isEmbeddedDesktopOnchainMode() {
-    return readDesktopBootstrap().embeddedMode === 'desktop-onchain';
-}
-
 type PostComponentProps = {
     uniqueKey: string,
     postId: string,
-    postsRef: React.RefObject<Record<string, Post>>,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    discussPrefix: string,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    copyPostTxHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submitPostHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined, storeTextIpfs?: boolean | undefined, storeMediaIpfs?: boolean | undefined) => Promise<void>,
-    submitLikeHandler: (emoji: string, location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submittingPost: string,
-    submittingLike: string,
-    submittingTip: string,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Post[]) => void,
-    handleOpenTipsModal: (e: MouseEventLocal, likePosts: string[]) => void,
-    handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryPostMediaHandler: (postId: string) => Promise<boolean>,
-    postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    makePostsWith: string,
-    activeContractAddress: string,
-    postersRef: React.RefObject<Record<string, Poster>>,
     isPostOutlet?: boolean,
+    // On a reply's or comment's own page: the post shows as in Notifications, with the reply or comment spotlighted.
+    isSpotlightOutlet?: boolean,
     spotlightReplyPostId?: string,
     spotlightDiscussionPostId?: string,
 };
@@ -62,16 +43,22 @@ function PostComponent(props: PostComponentProps) {
     const {
         uniqueKey,
         postId,
+        isPostOutlet,
+        isSpotlightOutlet,
+        spotlightReplyPostId,
+        spotlightDiscussionPostId,
+    } = props;
+
+    const {
         postsRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
-        discussPrefix,
-        SET_NEW_POSTS_ADDED_DELAY,
         inputPostDisabled,
         submitting,
-        copyPostTxHandler,
         submitPostHandler,
         submitLikeHandler,
+        getPostLikes,
+        isPostLikedByYou,
         submittingPost,
         submittingLike,
         submittingTip,
@@ -86,16 +73,20 @@ function PostComponent(props: PostComponentProps) {
         retryPostMediaHandler,
         postTipsRef,
         postMediaAttachmentsRef,
-        makePostsWith,
-        activeContractAddress,
+        loginMethod,
+        sessionVerified,
+        openLogin,
         postersRef,
-        isPostOutlet,
-        spotlightReplyPostId,
-        spotlightDiscussionPostId,
-    } = props;
+        postersAddress,
+        moderatorRole,
+        canRevealHidden,
+        revealedPostIdsRef,
+        revealPostHandler,
+        concealPostHandler,
+        handleOpenModerationSheet,
+    } = useAppContext();
 
     const [, forceUpdate] = useReducer(x => x + 1, 0);
-    const embeddedDesktopOnchainMode = isEmbeddedDesktopOnchainMode();
 
     const { key: locationKey } = location;
 
@@ -105,9 +96,7 @@ function PostComponent(props: PostComponentProps) {
                 const container = document.getElementById(`spotlight-discussion-${uniqueKey}-${spotlightReplyPostId}-${spotlightDiscussionPostId}`) as HTMLElement;
                 const target = document.getElementById(`spotlight-comment-${uniqueKey}-${spotlightReplyPostId}-${spotlightDiscussionPostId}`) as HTMLElement;
 
-                if (!container || !target) {
-                    return;
-                }
+                if (!container || !target) return;
 
                 const desiredTargetOffsetTop = 80;
 
@@ -126,8 +115,14 @@ function PostComponent(props: PostComponentProps) {
         if (childPostId === postId) {
             return isPostOutlet ? initPostOutletDomSettings : spotlightReplyPostId ? initProfileRepliesDomSettings : initDomSettings;
         }
-        if (childPostId === spotlightReplyPostId && spotlightDiscussionPostId) {
-            return initProfileRepliesDomSettings;
+        if (childPostId === spotlightReplyPostId) {
+            // A spotlighted comment opens its reply's comments; a reply's own page shows it in full, with its comments
+            // open if it has any. Only asked for once discussionPostsAll is built, while rendering the replies.
+            if (spotlightDiscussionPostId) return initProfileRepliesDomSettings;
+            if (isSpotlightOutlet) {
+                const hasComments = !!discussionPostsAll[discussPrefix + childPostId]?.discussionPostComments.length;
+                return { ...initPostOutletDomSettings, repliesHidden: !hasComments };
+            }
         }
         return initDomSettings;
     };
@@ -152,6 +147,38 @@ function PostComponent(props: PostComponentProps) {
     };
 
     const post = postsRef.current[postId];
+    // Moderation: removed posts aren't rendered; hidden ones with visible replies or comments render as placeholders.
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
+    const isPlaceholder = resolveDisplay(postId) === 'placeholder';
+    // A verified moderator can reveal a placeholder on their own screen.
+    const isRevealed = isPlaceholder && revealedPostIdsRef.current.has(postId);
+    const showAsPlaceholder = isPlaceholder && !isRevealed;
+    const placeholderText = (hiddenPost: Post) => getPlaceholderText(getPostHiddenStatus(hiddenPost));
+
+    // A moderator's Show link on a placeholder; logged in with their address, what Show needs instead.
+    const renderShowLink = (hiddenPost: Post) => moderatorRole && !hiddenPost.deleted && <>
+        {' · '}
+        {canRevealHidden ? <button type="button" className="cursor-pointer text-link hover:underline" onClick={(e) => {
+            e.stopPropagation();
+            revealPostHandler(hiddenPost.postId);
+        }}>Show</button> : showNeedsProofNotice}
+    </>;
+
+    const renderRevealedBar = (hiddenPost: Post, toggle?: ReactNode) => {
+        const status = getPostHiddenStatus(hiddenPost);
+        const reason = status?.kind === 'hidden' && status.reason;
+        return (
+            <div className="mt-2 mb-1 flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" onClick={(e) => e.stopPropagation()}>
+                <span className="font-bold text-ink-muted">{reason ? `Hidden from others · ${reason}` : 'Hidden from others'}</span>
+                {toggle}
+                <button type="button" className="cursor-pointer text-link hover:underline" onClick={() => concealPostHandler(hiddenPost.postId)}>Hide again</button>
+                {getTransactionBan(hiddenPost.txHash)?.source === 'contract' && <button type="button" className="cursor-pointer text-link hover:underline" onClick={(e) => handleOpenModerationSheet(e, { kind: 'restore', hash: hiddenPost.txHash, author: hiddenPost.poster })}>Restore…</button>}
+                <button type="button" className="cursor-pointer text-link hover:underline" onClick={(e) => handleOpenModerationSheet(e, { kind: 'moderate', address: hiddenPost.poster })}>{`Moderate ${getDisplayAddressShort(hiddenPost.poster, postersRef.current[hiddenPost.poster])}`}</button>
+            </div>
+        );
+    };
+    // Text stored on IPFS reads "ipfs://…" until it's fetched: show nothing until then (a post's own text shows Loading…).
+    const shownMessage = (messagePost: Post) => !messagePost.messageResolved && messagePost.message?.startsWith('ipfs://') ? '' : messagePost.message;
     const postTips = postTipsRef.current[postId] ?? { totalAmount: 0, tips: [] };
     const posterStake = post.posterDetails_atTimeOfPost.stake;
     const posterState = post.posterDetails_atTimeOfPost.state;
@@ -160,7 +187,7 @@ function PostComponent(props: PostComponentProps) {
 
     const { displayDate, displayTime } = getDisplayDateTime(post.timestamp);
 
-    const { messageLines, textOverflows, truncatedMessageLines } = getMessageLines(post.message, true);
+    const { messageLines, textOverflows, truncatedMessageLines } = getMessageLines(shownMessage(post), true);
 
     const postDomSettingsItem = getPostDomSettings(postId);
 
@@ -168,25 +195,26 @@ function PostComponent(props: PostComponentProps) {
 
     const messageLinesDisplay = showTruncatedMessageLines ? truncatedMessageLines : messageLines;
 
-    const postMediaAttachment = postMediaAttachmentsRef.current[`post-${uniqueKey}-${post.postId}`];
+    const postMediaAttachments = postMediaAttachmentsRef.current[`post-${uniqueKey}-${post.postId}`] ?? [];
 
     const repliesToThisPost = [ ...getChildPostIds(post.postId, replyPostsTreeRef.current).reverse(), ...getChildPostIds(post.postId, deOrphanedReplyPostsTreeRef.current) ];
     const showReplies = !postDomSettingsItem.repliesHidden;
     const showReplyInput = !postDomSettingsItem.replyInputHidden;
     const showMaxReplies = postDomSettingsItem.showMaxReplies;
-    const isLegacyPostWithoutContract = !post.contractAddress && post.timestamp <= breakingChanges.v12.timestamp;
-    const isDifferentContractTarget = !!post.contractAddress &&
-        post.contractAddress.toLowerCase() !== activeContractAddress.toLowerCase();
-    const isBreakingChangeDisabled = isLegacyPostWithoutContract || isDifferentContractTarget;
-    const postActionDisabled = inputPostDisabled || submitting || isBreakingChangeDisabled;
+
+    const isBreakingChangeDisabled = preV7.isId(post.postId);
+
+    // pre-v7: earlier contracts' likes were replies (preV7Likes).
+    const getLikes = (likedPostId: string, preV7Likes: Post[]) => [...getPostLikes(likedPostId), ...preV7Likes];
 
     const replyPosts = repliesToThisPost.map(replyPostId => postsRef.current[replyPostId]);
-    const replyLikes = replyPosts.filter(replyPost => replyPost.isLike);
-    const replyComments = replyPosts.filter(replyPost => !replyPost.isLike);
+    const replyLikes = getLikes(post.postId, replyPosts.filter(replyPost => replyPost.isLike));
+    const replyComments = replyPosts.filter(replyPost => !replyPost.isLike && resolveDisplay(replyPost.postId) !== 'removed');
 
     if (spotlightReplyPostId) {
         const fromIndex = replyComments.findIndex(value => value.postId === spotlightReplyPostId);
-        if (fromIndex >= 0) {
+        // -1 when the spotlighted reply isn't listed (e.g. removed by moderation): leave the order alone.
+        if (fromIndex > 0) {
             const element = replyComments.splice(fromIndex, 1)[0];
             replyComments.unshift(element);
         }
@@ -205,7 +233,7 @@ function PostComponent(props: PostComponentProps) {
         const discussionPostIds = [ ...getChildPostIds(discussParentId, deOrphanedReplyPostsTreeRef.current).reverse(), ...getChildPostIds(discussParentId, replyPostsTreeRef.current) ].reverse(); // reverse for flex-col-reverse
         const discussionPosts = discussionPostIds.map(discussionPostId => postsRef.current[discussionPostId]);
         const discussionPostLikes = discussionPosts.filter(discussionPost => discussionPost.isLike);
-        const discussionPostComments = discussionPosts.filter(discussionPost => !discussionPost.isLike);
+        const discussionPostComments = discussionPosts.filter(discussionPost => !discussionPost.isLike && resolveDisplay(discussionPost.postId) !== 'removed');
         totalNumberOfReplies += discussionPostComments.length;
         return { ...acc, [discussParentId]: { discussionPostLikes, discussionPostComments } };
     }, {}) as Record<string, { discussionPostLikes: Post[], discussionPostComments: Post[] }>;
@@ -216,7 +244,7 @@ function PostComponent(props: PostComponentProps) {
         const newReplyInputHidden = !getPostDomSettings(post.postId).replyInputHidden;
         setPostDomSettings(post.postId, { replyInputHidden: newReplyInputHidden }, true);
 
-        if (postActionDisabled) {
+        if (inputPostDisabled || submitting || isBreakingChangeDisabled) {
             return;
         }
 
@@ -229,11 +257,14 @@ function PostComponent(props: PostComponentProps) {
     };
 
     const toggleShowRepliesHandler = (e: MouseEventLocal, post: Post, replyPostIds: string[]) => {
+        e.stopPropagation();
         const newRepliesHidden = !getPostDomSettings(post.postId).repliesHidden;
 
         if (newRepliesHidden || replyPostIds.length < 10 || isPostOutlet) {
-            e.stopPropagation();
             setPostDomSettings(post.postId, { repliesHidden: newRepliesHidden }, true);
+        } else {
+            // Many replies are shown on the post's page.
+            navigate(`/post/${post.postId}`, { state: { spotlightReplyPostId, spotlightDiscussionPostId } });
         }
     };
 
@@ -250,7 +281,7 @@ function PostComponent(props: PostComponentProps) {
     };
 
     const toggleReplyDiscussionHandler = (post: Post) => {
-        if (postActionDisabled) {
+        if (isBreakingChangeDisabled) {
             return;
         }
 
@@ -278,7 +309,7 @@ function PostComponent(props: PostComponentProps) {
     const setDiscussReplyToPostIdHandler = (post: Post, discussReplyToPostId?: string) => {
         setPostDomSettings(post.postId, { discussReplyToPostId }, true);
 
-        if (postActionDisabled) {
+        if (inputPostDisabled || submitting || isBreakingChangeDisabled) {
             return;
         }
 
@@ -291,45 +322,34 @@ function PostComponent(props: PostComponentProps) {
     const toggleViewMoreHandler = (post: Post, e?: MouseEventLocal) => {
         e?.stopPropagation();
 
-        const topLevelPostId = post.replyToPostId || post.postId;
+        // Very long text opens the post's or reply's own page, where it shows in full.
+        const to = `/post/${post.postId}`;
 
-        if ((post.message?.length ?? 0) > 10000 && !isPostOutlet) {
-            const to = `/post/${topLevelPostId}`;
-            if (to !== location.pathname) {
-                navigate(to);
-            }
+        if ((post.message?.length ?? 0) > 10000 && !isPostOutlet && to !== location.pathname) {
+            navigate(to);
         } else {
             const newTextOverflowHidden = !getPostDomSettings(post.postId).textOverflowHidden;
             setPostDomSettings(post.postId, { textOverflowHidden: newTextOverflowHidden }, true);
         }
     };
 
-    const removeMediaHandler = (e: MouseEventLocal, location: string) => {
+    // without index, removes all the media
+    const removeMediaHandler = (e: MouseEventLocal, location: string, index?: number) => {
         e.stopPropagation();
 
-        postMediaAttachmentsRef.current = { ...postMediaAttachmentsRef.current, [`post-${location}`]: undefined };
+        postMediaAttachmentsRef.current = withoutMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, index);
         forceUpdate();
     };
 
-    const localCopyPostTxHandler = async (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => {
-        e.stopPropagation();
-
-        if (postActionDisabled) {
-            return;
-        }
-
-        copyPostTxHandler(location, replyToPostId, channelId);
+    const reorderMediaHandler = (location: string, from: number, to: number) => {
+        postMediaAttachmentsRef.current = withMovedMediaAttachment(postMediaAttachmentsRef.current, `post-${location}`, from, to);
+        forceUpdate();
     };
-
 
     const localSubmitPostHandler = async (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => {
         e.stopPropagation();
 
-        if (makePostsWith === 'rpc') {
-            handleOpenRpcMakePostModal(e, location, replyToPostId, channelId);
-        } else {
-            await submitPostHandler(location, replyToPostId, channelId);
-        }
+        loginMethod === 'rpc' ? handleOpenRpcMakePostModal(e, location, replyToPostId, channelId) : submitPostHandler(location, replyToPostId, channelId);
 
         const post = postsRef.current[location];
         if (post) {
@@ -337,36 +357,41 @@ function PostComponent(props: PostComponentProps) {
         }
     };
 
-    const localSubmitLikeHandler = async (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => {
+    const localSubmitLikeHandler = async (e: MouseEventLocal, location: string, likedPostId: string) => {
         e.stopPropagation();
 
-        if (postActionDisabled) {
+        if (loginMethod === 'none') {
+            openLogin();
             return;
         }
 
-        await submitLikeHandler(likeEmoji, location, replyToPostId, channelId);
+        if (inputPostDisabled || submitting || preV7.isId(likedPostId)) {
+            return;
+        }
+
+        await submitLikeHandler(location, likedPostId);
     };
 
+    const likeLabel = (likedPostId: string) => isPostLikedByYou(likedPostId) ? 'Unlike' : 'Like';
+
+    // Clicking a post, reply or comment opens its own page. A slow press, such as selecting text, doesn't, and nor do
+    // clicks on its buttons, links and composer.
     let mouseClicked = false;
 
-    const handlePostMouseDown = () => {
-        if (!isPostOutlet && !embeddedDesktopOnchainMode) {
-            mouseClicked = true;
-            setTimeout(() => {
-                mouseClicked = false;
-            }, 500);
+    const handleItemMouseDown = () => {
+        mouseClicked = true;
+        setTimeout(() => {
+            mouseClicked = false;
+        }, 500);
+    };
+    const handleItemClick = (e: MouseEventLocal, itemPostId: string, state?: Record<string, string | undefined>) => {
+        if (!mouseClicked || (e.target as Element).closest('a, button, textarea')) return;
+        const to = `/post/${itemPostId}`;
+        if (to !== location.pathname) {
+            navigate(to, { state });
         }
     };
-    const handlePostClick = () => {
-        if (!isPostOutlet && !embeddedDesktopOnchainMode) {
-            if (mouseClicked) {
-                const to = `/post/${postId}`;
-                if (to !== location.pathname) {
-                    navigate(to, { state: { spotlightReplyPostId, spotlightDiscussionPostId } });
-                }
-            }
-        }
-    };
+    const isOwnPage = (itemPostId: string) => location.pathname === `/post/${itemPostId}`;
 
     const handleClickAddress = (e: MouseEventLocal, to: string) => {
         e.stopPropagation();
@@ -375,34 +400,68 @@ function PostComponent(props: PostComponentProps) {
         }
     };
 
-    const getMediaWrapperClassName = (mediaPost: Post) => hasRetryableMediaError(mediaPost) ? 'flex flex-wrap items-center gap-x-3 gap-y-2' : '';
-    const renderMediaRetry = (mediaPost: Post) => hasRetryableMediaError(mediaPost) && <MediaRetryButtonComponent onRetry={() => retryPostMediaHandler(mediaPost.postId)} />;
+    const renderMedia = (mediaPost: Post, wrapperClassName: string, mediaClassName: string, gridClassName: string) => {
+        if (isPostMediaPending(mediaPost)) {
+            return <div className={wrapperClassName}><PendingPostContentComponent post={mediaPost} kind="media" className={gridClassName} /></div>;
+        }
+
+        const mediaItems = getPostMediaItems(mediaPost);
+        // Not for a revealed hidden post: a retry caches the post, and hidden content is never cached.
+        const retryable = hasRetryablePostMediaError(mediaPost) && !getPostHiddenStatus(mediaPost);
+        const notShownCount = countPostMediaNotShown(mediaPost.media ?? '');
+
+        return mediaItems.length > 0 && <div className={`${wrapperClassName} ${retryable ? 'flex flex-wrap items-center gap-x-3 gap-y-2' : ''}`}>
+            <MediaGalleryComponent
+                files={mediaItems.map((item) => item.file)}
+                singleClassName={mediaClassName}
+                gridClassName={gridClassName}
+                onExpandImage={(e, index) => handleExpandImageModal(e, mediaItems, index)}
+            />
+            {retryable && <MediaRetryButtonComponent onRetry={() => retryPostMediaHandler(mediaPost.postId)} />}
+            {notShownCount > 0 && <p className="mt-1 basis-full text-[13px] text-ink-muted">{`This post holds ${notShownCount} more media, not shown: up to ${MAX_POST_MEDIA_ITEMS} are shown per post.`}</p>}
+        </div>;
+    };
+
+    const topic = getTopicFromChannelId(post.channelId);
+    const showTopic = !!topic && location.pathname !== `/topics/${topic}` && !showAsPlaceholder;
+    const rootRepliesToggle = replyComments.length ? <button type="button" className="cursor-pointer text-link hover:underline" onClick={(e) => toggleShowRepliesHandler(e, post, replyComments.map(replyPost => replyPost.postId))}>{showReplies ? 'Hide replies' : `Show replies (${totalNumberOfReplies})`}</button> : null;
+
+    // Lists filter removed posts out before rendering; this only guards against one slipping through.
+    if (resolveDisplay(postId) === 'removed') {
+        return null;
+    }
 
     return (<>
         <div className="border-b border-line">
-            <div className={`flex px-4 pt-3 ${isPostOutlet ? 'flex-wrap items-center gap-x-3' : 'gap-3 hover:bg-ink/[0.03]'} ${!isPostOutlet && !embeddedDesktopOnchainMode ? 'hover:cursor-pointer' : ''}`} onMouseDown={handlePostMouseDown} onClick={handlePostClick}>
+            {showTopic && <div className="flex gap-3 px-4 pt-3 text-[13px]/4 font-bold text-ink-muted">
+                <div className="flex w-10 flex-none justify-end"><TopicsIcon className="size-4" /></div>
+                <Link to={`/topics/${topic}`} className="min-w-0 truncate hover:underline">{getDisplayTopic(topic)}</Link>
+            </div>}
+            <div className={`flex px-4 ${showTopic ? 'pt-1' : 'pt-3'} ${isPostOutlet ? 'flex-wrap items-center gap-x-3' : 'gap-3'} ${!isPostOutlet ? 'hover:cursor-pointer' : ''} ${isRevealed ? 'bg-ink/[0.04]' : ''}`} onMouseDown={handleItemMouseDown} onClick={(e) => handleItemClick(e, postId, { spotlightReplyPostId, spotlightDiscussionPostId })}>
                 <div className={isPostOutlet ? 'contents' : 'flex flex-none flex-col items-center'}>
-                    <ObjectUrlImageComponent className={`size-10 ${avatarClassName}`} file={posterPic} onClick={(e) => handleClickAddress(e, `/profile/${post.poster}`)} />
+                    {showAsPlaceholder ? <div className="size-10 flex-none rounded-full bg-surface" /> : <ObjectUrlImageComponent className={`size-10 ${avatarClassName}`} file={posterPic} onClick={(e) => handleClickAddress(e, `/profile/${post.poster}`)} />}
                     {!isPostOutlet && showReplies && replyComments.length > 0 && <div className="mt-1 w-0.5 flex-1 bg-line"></div>}
                 </div>
-                <div className={isPostOutlet ? 'contents' : 'min-w-0 flex-1 pb-1'}>
+                {showAsPlaceholder ? <div className={isPostOutlet ? 'min-w-0 flex-1 pb-3' : 'min-w-0 flex-1 pb-2'}>
+                    <p className="pt-2.5 text-[15px]/5 text-ink-muted">{placeholderText(post)}{renderShowLink(post)}</p>
+                    {replyComments.length ? <button type="button" className="mt-1 cursor-pointer text-[13px] text-link hover:underline" onClick={(e) => toggleShowRepliesHandler(e, post, replyComments.map(replyPost => replyPost.postId))}>{showReplies ? 'Hide replies' : `Show replies (${totalNumberOfReplies})`}</button> : null}
+                </div> : <div className={isPostOutlet ? 'contents' : 'min-w-0 flex-1 pb-1'}>
                     <div className={`mb-1 min-w-0 text-[15px]/5 ${isPostOutlet ? 'flex-1' : 'flex flex-wrap items-center gap-x-1 sm:flex-nowrap'}`}>
                         <span className={`cursor-pointer font-bold text-ink hover:underline ${isPostOutlet ? 'block w-fit max-w-full truncate' : 'whitespace-nowrap'}`} onClick={(e) => handleClickAddress(e, `/profile/${post.poster}`)}>{getDisplayAddress(post.poster, postersRef.current[post.poster])}</span>
                         <span className={`truncate text-ink-muted ${isPostOutlet ? 'block' : 'min-w-0 max-sm:order-last max-sm:basis-full max-sm:text-[13px]/4'}`}>{`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}</span>
                         {!isPostOutlet && <>
                             <span className="text-ink-muted" aria-hidden="true">·</span>
                             <a className="whitespace-nowrap text-ink-muted hover:underline" href={`https://scan.idena.io/transaction/${post.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`} onClick={(e) => e.stopPropagation()}>{getDisplayTimeAgo(post.timestamp)}</a>
+                            <PostMenuComponent post={post} />
                         </>}
                     </div>
-                    <p className={`min-w-0 basis-full text-ink [word-break:break-word] ${isPostOutlet ? 'mt-3 text-[17px]/6' : 'text-[15px]/5'}`}>{messageLinesDisplay.map((line, i, arr) => <>{line}{arr.length - 1 !== i && <br />}</>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(post, e)}>Show more</a></span>}</p>
-                    {post.image ? <div className={`mt-3 min-w-0 basis-full ${getMediaWrapperClassName(post)}`}>
-                        <ObjectUrlImageComponent className="max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line hover:cursor-pointer" file={post.image} onClick={(e) => handleExpandImageModal(e, post.image!, post.cid)} />
-                        {renderMediaRetry(post)}
-                    </div> : null}
+                    {isPostOutlet && <PostMenuComponent post={post} />}
+                    {isPostTextPending(post) ? <PendingPostContentComponent post={post} kind="text" className={`basis-full ${isPostOutlet ? 'mt-3' : ''}`} /> : <p className={`min-w-0 basis-full text-ink [word-break:break-word] ${isPostOutlet ? 'mt-3 text-[17px]/6' : 'text-[15px]/5'}`}>{messageLinesDisplay.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(post, e)}>Show more</a></span>}</p>}
+                    {renderMedia(post, 'mt-3 min-w-0 basis-full', 'max-h-120 max-w-full sm:max-w-100 size-auto rounded-2xl border border-line', 'w-full sm:max-w-100')}
                     {isPostOutlet && <div className="basis-full py-4 text-[15px] text-ink-muted">
                         <a className="hover:underline" href={`https://scan.idena.io/transaction/${post.txHash}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>{`${displayTime} · ${getDisplayFullDate(post.timestamp)}`}</a>
                     </div>}
-                    <div className={`flex basis-full text-[13px] text-ink-muted ${isPostOutlet ? 'justify-between border-t border-line px-1 py-1' : 'mt-1 -ml-2 max-w-[425px]'}`}>
+                    {isRevealed ? renderRevealedBar(post, rootRepliesToggle) :                     <div className={`flex basis-full text-[13px] text-ink-muted ${isPostOutlet ? 'justify-between border-t border-line px-1 py-1' : 'mt-1 -ml-2 max-w-[425px]'}`}>
                         <div className={`flex items-center ${isPostOutlet ? '' : 'flex-1'} ${replyComments.length ? 'text-comment' : ''}`}>
                             <button type="button" aria-label="Reply" title="Reply" className={`${actionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={(e) => toggleShowReplyInputHandler(e, post)}>
                                 <ReplyIcon className={isPostOutlet ? 'size-[22.5px]' : 'size-[18.75px]'} />
@@ -410,8 +469,8 @@ function PostComponent(props: PostComponentProps) {
                             {replyComments.length ? <button type="button" className={actionCountClassName} onClick={(e) => toggleShowRepliesHandler(e, post, replyComments.map(replyPost => replyPost.postId))}>{totalNumberOfReplies}<span className="sr-only"> replies</span></button> : null}
                         </div>
                         <div className={`flex items-center ${isPostOutlet ? '' : 'flex-1'} ${replyLikes.length ? 'text-like' : ''}`}>
-                            <button type="button" aria-label="Like" title="Like" className={`${actionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${post.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${post.postId}`, post.postId)}>
-                                <HeartIcon className={isPostOutlet ? 'size-[22.5px]' : 'size-[18.75px]'} />
+                            <button type="button" aria-label={likeLabel(post.postId)} title={likeLabel(post.postId)} className={`${actionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${post.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${post.postId}`, post.postId)}>
+                                <HeartIcon className={isPostOutlet ? 'size-[22.5px]' : 'size-[18.75px]'} filled={isPostLikedByYou(post.postId)} />
                             </button>
                             {replyLikes.length ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenLikesModal(e, replyLikes)}>{replyLikes.length}<span className="sr-only"> likes</span></button> : null}
                         </div>
@@ -421,36 +480,44 @@ function PostComponent(props: PostComponentProps) {
                             </button>
                             {postTips.totalAmount ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenTipsModal(e, postTips.tips)}>{getDisplayTipAmount(postTips.totalAmount)} iDNA</button> : null}
                         </div>
-                    </div>
-                    {!isBreakingChangeDisabled && showReplyInput && <div className={`basis-full cursor-auto ${isPostOutlet ? 'border-t border-line pt-1 pb-3' : 'pb-2'}`} onClick={(e) => e.stopPropagation()}>
-                        <textarea
-                            id={`post-input-${uniqueKey}-${post.postId}`}
-                            rows={1}
-                            className="block w-full field-sizing-content min-h-[29px] max-h-[520px] resize-none border-b border-line bg-transparent py-2 text-[15px]/5 text-ink outline-none placeholder:text-ink-muted focus:border-accent scrollbar-thin"
-                            placeholder="Post your reply"
-                            disabled={postActionDisabled}
-                            onFocus={replyInputOnFocusHandler}
-                            onBlur={replyInputOnBlurHandler}
-                            onClick={(e) => e.stopPropagation()}
-                        />
-                        {postMediaAttachment ? <div className="mt-3">
-                            <ObjectUrlImageComponent className="max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
-                        </div> : null}
-                        <div className="pt-2">
-                            <ComposerToolbarComponent
-                                compact
-                                hasAttachment={!!postMediaAttachment}
-                                onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${post.postId}`, 'post')}
-                                onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${post.postId}`)}
-                                copyTxId={`post-copytx-${uniqueKey}-${post.postId}`}
-                                onCopyTx={(e) => localCopyPostTxHandler(e, `${uniqueKey}-${post.postId}`, post.postId)}
-                                submitText={submittingPost === `${uniqueKey}-${post.postId}` ? '...' : 'Reply'}
-                                onSubmit={(e) => localSubmitPostHandler(e, `${uniqueKey}-${post.postId}`, post.postId)}
-                                submitDisabled={postActionDisabled}
-                            />
-                        </div>
                     </div>}
-                </div>
+                    {!isBreakingChangeDisabled && showReplyInput && !isRevealed && <div className={`basis-full cursor-auto ${isPostOutlet ? 'border-t border-line pt-1 pb-3' : 'pb-2'}`} onClick={(e) => e.stopPropagation()}>
+                        {!sessionVerified ? <LoginPromptComponent action="reply" className="mt-1" /> : <>
+                            <OwnBanNoticeComponent postersAddress={postersAddress} className="mt-2" />
+                            <textarea
+                                id={`post-input-${uniqueKey}-${post.postId}`}
+                                rows={1}
+                                className="block w-full field-sizing-content min-h-[29px] max-h-[520px] resize-none border-b border-line bg-transparent py-2 text-[15px]/5 text-ink outline-none placeholder:text-ink-muted focus:border-accent scrollbar-thin"
+                                placeholder="Post your reply"
+                                disabled={inputPostDisabled || submitting}
+                                onFocus={replyInputOnFocusHandler}
+                                onBlur={replyInputOnBlurHandler}
+                                onClick={(e) => e.stopPropagation()}
+                            />
+                            {postMediaAttachments.length ? <div className="mt-3">
+                                <MediaGalleryComponent
+                                    files={postMediaAttachments.map((attachment) => attachment.file)}
+                                    singleClassName="max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line"
+                                    gridClassName="w-full sm:max-w-92"
+                                    onRemove={(e, index) => removeMediaHandler(e, `${uniqueKey}-${post.postId}`, index)}
+                                    onReorder={(from, to) => reorderMediaHandler(`${uniqueKey}-${post.postId}`, from, to)}
+                                />
+                            </div> : null}
+                            <div className="pt-2">
+                                <ComposerToolbarComponent
+                                    compact
+                                    attachmentCount={postMediaAttachments.length}
+                                    maxAttachments={MAX_POST_MEDIA_ITEMS}
+                                    onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${post.postId}`, 'post')}
+                                    onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${post.postId}`)}
+                                    submitText={submittingPost === `${uniqueKey}-${post.postId}` ? '...' : 'Reply'}
+                                    onSubmit={(e) => localSubmitPostHandler(e, `${uniqueKey}-${post.postId}`, post.postId)}
+                                    submitDisabled={inputPostDisabled || submitting}
+                                />
+                            </div>
+                        </>}
+                    </div>}
+                </div>}
             </div>
             {showReplies && <div>
                 <ul>
@@ -463,14 +530,14 @@ function PostComponent(props: PostComponentProps) {
                         const posterAge = replyPost.posterDetails_atTimeOfPost.age;
                         const posterPic = getProfilePic(postersRef.current[replyPost.poster], posterState);
                         const { displayDate, displayTime } = getDisplayDateTime(replyPost.timestamp);
-                        const { messageLines, textOverflows, truncatedMessageLines } = getMessageLines(replyPost.message, true, 3);
+                        const { messageLines, textOverflows, truncatedMessageLines } = getMessageLines(shownMessage(replyPost), true, 3);
                         const postDomSettingsItem = getPostDomSettings(replyPost.postId);
 
                         const showTruncatedMessageLines = textOverflows === true && postDomSettingsItem.textOverflowHidden === true;
 
                         const messageLinesDisplay = showTruncatedMessageLines ? truncatedMessageLines : messageLines;
 
-                        const postMediaAttachment = postMediaAttachmentsRef.current[`post-${uniqueKey}-${replyPost.postId}`];
+                        const postMediaAttachments = postMediaAttachmentsRef.current[`post-${uniqueKey}-${replyPost.postId}`] ?? [];
 
                         const showDiscussion = !postDomSettingsItem.repliesHidden;
                         const discussParentId = discussPrefix + replyPost.postId;
@@ -478,12 +545,16 @@ function PostComponent(props: PostComponentProps) {
                         const discussionPostComments = discussionPostsAll[discussParentId].discussionPostComments;
                         const discussionPostLikes = discussionPostsAll[discussParentId].discussionPostLikes;
 
-                        const likesForReplyPost = discussionPostLikes.filter(like => like.replyToPostId === replyPost.postId);
+                        const likesForReplyPost = getLikes(replyPost.postId, discussionPostLikes.filter(like => like.replyToPostId === replyPost.postId));
 
                         const discussReplyToPostId = postDomSettingsItem.discussReplyToPostId;
                         const discussReplyToPost = discussReplyToPostId && postsRef.current[discussReplyToPostId!];
 
-                        const isSpotlightReply = !!spotlightReplyPostId && index === 0;
+                        const isSpotlightReply = !!spotlightReplyPostId && replyPost.postId === spotlightReplyPostId;
+                        const replyIsPlaceholder = resolveDisplay(replyPost.postId) === 'placeholder';
+                        const replyIsRevealed = replyIsPlaceholder && revealedPostIdsRef.current.has(replyPost.postId);
+                        const replyShowAsPlaceholder = replyIsPlaceholder && !replyIsRevealed;
+                        const commentsToggle = <button type="button" className="cursor-pointer text-link hover:underline" onClick={() => toggleShowDiscussionHandler(replyPost)}>{showDiscussion ? 'Hide comments' : `Show comments (${discussionPostComments.length})`}</button>;
 
                         const addAttrs = {
                             ...( isSpotlightReply && spotlightDiscussionPostId && { id: `spotlight-comment-${uniqueKey}-${spotlightReplyPostId}-${spotlightDiscussionPostId}`}),
@@ -491,44 +562,49 @@ function PostComponent(props: PostComponentProps) {
 
                         return (
                             <li key={replyPost.postId} className={isPostOutlet ? 'border-t border-line' : ''}>
-                                <div className={`flex gap-3 px-4 pb-1 ${isPostOutlet ? 'pt-3' : 'pt-1'} ${isSpotlightReply && !spotlightDiscussionPostId ? 'bg-ink/10' : ''}`}>
+                                <div className={`flex gap-3 px-4 pb-1 ${isPostOutlet ? 'pt-3' : 'pt-1'} ${isOwnPage(replyPost.postId) ? '' : 'cursor-pointer'} ${isSpotlightReply && !spotlightDiscussionPostId ? 'bg-ink/10' : ''} ${replyIsRevealed ? 'bg-ink/[0.04]' : ''}`} onMouseDown={handleItemMouseDown} onClick={(e) => handleItemClick(e, replyPost.postId)}>
                                     <div className="flex flex-none flex-col items-center">
-                                        <ObjectUrlImageComponent className={`size-10 ${avatarClassName}`} file={posterPic} onClick={(e) => handleClickAddress(e, `/profile/${replyPost.poster}`)} />
+                                        {replyShowAsPlaceholder ? <div className="size-10 flex-none rounded-full bg-surface" /> : <ObjectUrlImageComponent className={`size-10 ${avatarClassName}`} file={posterPic} onClick={(e) => handleClickAddress(e, `/profile/${replyPost.poster}`)} />}
                                         {!isPostOutlet && index < replyComments.length - 1 && <div className="mt-1 w-0.5 flex-1 bg-line"></div>}
                                     </div>
                                     <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-x-1 text-[15px]/5 sm:flex-nowrap">
-                                            <span className="cursor-pointer whitespace-nowrap font-bold text-ink hover:underline" onClick={(e) => handleClickAddress(e, `/profile/${replyPost.poster}`)}>{posterDisplayAddress}</span>
-                                            <span className="min-w-0 truncate text-ink-muted max-sm:order-last max-sm:basis-full max-sm:text-[13px]/4" title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}>{`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}</span>
-                                            <span className="text-ink-muted" aria-hidden="true">·</span>
-                                            <a className="whitespace-nowrap text-ink-muted hover:underline" href={`https://scan.idena.io/transaction/${replyPost.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`}>{getDisplayTimeAgo(replyPost.timestamp)}</a>
-                                        </div>
-                                        <p className="text-[15px]/5 text-ink [word-break:break-word]">{messageLinesDisplay.map((line, i, arr) => <>{line}{arr.length - 1 !== i && <br />}</>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(replyPost, e)}>Show more</a></span>}</p>
-                                        {replyPost.image && <div className={`mt-3 ${getMediaWrapperClassName(replyPost)}`}>
-                                            <ObjectUrlImageComponent className="max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line hover:cursor-pointer" file={replyPost.image} onClick={(e) => handleExpandImageModal(e, replyPost.image!, replyPost.cid)} />
-                                            {renderMediaRetry(replyPost)}
-                                        </div>}
-                                        <div className="mt-1 -ml-2 flex max-w-[425px] text-[13px] text-ink-muted">
-                                            <div className={`flex flex-1 items-center ${discussionPostComments.length || showDiscussion ? 'text-comment' : ''}`}>
-                                                <button type="button" aria-label="Comment" title="Comment" className={`${actionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={() => toggleReplyDiscussionHandler(replyPost)}>
-                                                    <ReplyIcon className="size-[18.75px]" />
-                                                </button>
-                                                {discussionPostComments.length || showDiscussion ? <button type="button" className={actionCountClassName} onClick={() => toggleShowDiscussionHandler(replyPost)}>{discussionPostComments.length}<span className="sr-only"> comments</span></button> : null}
+                                        {replyShowAsPlaceholder ? <>
+                                            <p className="pt-2.5 text-[15px]/5 text-ink-muted">{placeholderText(replyPost)}{renderShowLink(replyPost)}</p>
+                                            <button type="button" className="mt-1 mb-1 cursor-pointer text-[13px] text-link hover:underline" onClick={() => toggleShowDiscussionHandler(replyPost)}>{showDiscussion ? 'Hide comments' : `Show comments (${discussionPostComments.length})`}</button>
+                                        </> : <>
+                                            <div className="flex flex-wrap items-center gap-x-1 text-[15px]/5 sm:flex-nowrap">
+                                                <span className="cursor-pointer whitespace-nowrap font-bold text-ink hover:underline" onClick={(e) => handleClickAddress(e, `/profile/${replyPost.poster}`)}>{posterDisplayAddress}</span>
+                                                <span className="min-w-0 truncate text-ink-muted max-sm:order-last max-sm:basis-full max-sm:text-[13px]/4" title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}>{`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}</span>
+                                                <span className="text-ink-muted" aria-hidden="true">·</span>
+                                                <a className="whitespace-nowrap text-ink-muted hover:underline" href={`https://scan.idena.io/transaction/${replyPost.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`}>{getDisplayTimeAgo(replyPost.timestamp)}</a>
+                                                <PostMenuComponent post={replyPost} />
                                             </div>
-                                            <div className={`flex flex-1 items-center ${likesForReplyPost.length ? 'text-like' : ''}`}>
-                                                <button type="button" aria-label="Like" title="Like" className={`${actionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${replyPost.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${replyPost.postId}`, replyPost.postId, discussParentId)}>
-                                                    <HeartIcon className="size-[18.75px]" />
-                                                </button>
-                                                {likesForReplyPost.length ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenLikesModal(e, likesForReplyPost)}>{likesForReplyPost.length}<span className="sr-only"> likes</span></button> : null}
-                                            </div>
-                                            <div className={`flex flex-1 items-center ${postTips.totalAmount ? 'text-tip' : ''}`}>
-                                                <button type="button" aria-label="Tip" title="Tip" className={`${actionButtonClassName} hover:bg-tip/20 hover:text-tip ${submittingTip === `${uniqueKey}-${replyPost.postId}` ? 'bg-tip/10 text-tip' : ''}`} onClick={(e) => handleOpenSendTipModal(e, `${uniqueKey}-${replyPost.postId}`, replyPost)}>
-                                                    <TipIcon className="size-[18.75px]" />
-                                                </button>
-                                                {postTips.totalAmount ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenTipsModal(e, postTips.tips)}>{getDisplayTipAmount(postTips.totalAmount)} iDNA</button> : null}
-                                            </div>
-                                        </div>
-                                        {showDiscussion && <div className="mt-1 mb-2 overflow-hidden border border-line">
+                                            {isPostTextPending(replyPost) ? <PendingPostContentComponent post={replyPost} kind="text" /> : <p className="text-[15px]/5 text-ink [word-break:break-word]">{messageLinesDisplay.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}{showTruncatedMessageLines && <span> <a className="cursor-pointer whitespace-nowrap text-link hover:underline" onClick={(e) => toggleViewMoreHandler(replyPost, e)}>Show more</a></span>}</p>}
+                                            {renderMedia(replyPost, 'mt-3', 'max-h-100 max-w-full sm:max-w-92 size-auto rounded-2xl border border-line', 'w-full sm:max-w-92')}
+                                            {replyIsRevealed ? renderRevealedBar(replyPost, commentsToggle) :                                             <div className="mt-1 -ml-2 flex max-w-[425px] text-[13px] text-ink-muted">
+                                                <div className={`flex flex-1 items-center ${discussionPostComments.length || showDiscussion ? 'text-comment' : ''}`}>
+                                                    <button type="button" aria-label="Comment" title="Comment" className={`${actionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={() => toggleReplyDiscussionHandler(replyPost)}>
+                                                        <ReplyIcon className="size-[18.75px]" />
+                                                    </button>
+                                                    {discussionPostComments.length || showDiscussion ? <button type="button" className={actionCountClassName} onClick={() => toggleShowDiscussionHandler(replyPost)}>{discussionPostComments.length}<span className="sr-only"> comments</span></button> : null}
+                                                </div>
+                                                <div className={`flex flex-1 items-center ${likesForReplyPost.length ? 'text-like' : ''}`}>
+                                                    <button type="button" aria-label={likeLabel(replyPost.postId)} title={likeLabel(replyPost.postId)} className={`${actionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${replyPost.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${replyPost.postId}`, replyPost.postId)}>
+                                                        <HeartIcon className="size-[18.75px]" filled={isPostLikedByYou(replyPost.postId)} />
+                                                    </button>
+                                                    {likesForReplyPost.length ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenLikesModal(e, likesForReplyPost)}>{likesForReplyPost.length}<span className="sr-only"> likes</span></button> : null}
+                                                </div>
+                                                <div className={`flex flex-1 items-center ${postTips.totalAmount ? 'text-tip' : ''}`}>
+                                                    <button type="button" aria-label="Tip" title="Tip" className={`${actionButtonClassName} hover:bg-tip/20 hover:text-tip ${submittingTip === `${uniqueKey}-${replyPost.postId}` ? 'bg-tip/10 text-tip' : ''}`} onClick={(e) => handleOpenSendTipModal(e, `${uniqueKey}-${replyPost.postId}`, replyPost)}>
+                                                        <TipIcon className="size-[18.75px]" />
+                                                    </button>
+                                                    {postTips.totalAmount ? <button type="button" className={actionCountClassName} onClick={(e) => handleOpenTipsModal(e, postTips.tips)}>{getDisplayTipAmount(postTips.totalAmount)} iDNA</button> : null}
+                                                </div>
+                                            </div>}
+                                        </>}
+                                        {/* Clicks in the comments don't open the reply's page: a comment opens its own. Its own background keeps a
+                                            spotlighted reply's highlight off its comments. */}
+                                        {showDiscussion && <div className="mt-1 mb-2 cursor-auto overflow-hidden border border-line bg-canvas" onClick={(e) => e.stopPropagation()}>
                                             <ul {...addAttrs} id={`spotlight-discussion-${uniqueKey}-${spotlightReplyPostId}-${spotlightDiscussionPostId}`} className="relative flex flex-col flex-col-reverse max-h-100 overflow-y-auto scrollbar-thin">
                                                 {discussionPostComments.length === 0 && <li className="py-3"><p className="text-center text-[13px] text-ink-muted">No comments yet</p></li>}
                                                 {discussionPostComments.map((discussionPost) => {
@@ -539,11 +615,15 @@ function PostComponent(props: PostComponentProps) {
                                                     const posterAge = discussionPost.posterDetails_atTimeOfPost.age;
                                                     const posterPic = getProfilePic(postersRef.current[discussionPost.poster], posterState);
                                                     const { displayDate, displayTime } = getDisplayDateTime(discussionPost.timestamp);
-                                                    const { messageLines } = getMessageLines(discussionPost.message);
+                                                    const { messageLines } = getMessageLines(shownMessage(discussionPost));
                                                     const replyToPost = postsRef.current[discussionPost.replyToPostId];
                                                     const replyToPostPosterState = replyToPost?.posterDetails_atTimeOfPost.state;
                                                     const replyToPostPosterPic = getProfilePic(postersRef.current[replyToPost?.poster], replyToPostPosterState);
-                                                    const likesForDiscussionPost = discussionPostLikes.filter(like => like.replyToPostId === discussionPost.postId);
+                                                    const replyToPostHidden = !!replyToPost && resolveDisplay(replyToPost.postId) !== 'visible';
+                                                    const commentIsPlaceholder = resolveDisplay(discussionPost.postId) === 'placeholder';
+                                                    const commentIsRevealed = commentIsPlaceholder && revealedPostIdsRef.current.has(discussionPost.postId);
+                                                    const commentShowAsPlaceholder = commentIsPlaceholder && !commentIsRevealed;
+                                                    const likesForDiscussionPost = getLikes(discussionPost.postId, discussionPostLikes.filter(like => like.replyToPostId === discussionPost.postId));
 
                                                     const isSpotlightDiscussionPost = discussionPost.postId === spotlightDiscussionPostId;
 
@@ -552,13 +632,16 @@ function PostComponent(props: PostComponentProps) {
                                                     };
 
                                                     return (
-                                                        <li {...addAttrs} className={`px-3 py-2 ${isSpotlightDiscussionPost ? 'bg-ink/10' : ''}`}>
+                                                        <li {...addAttrs} key={discussionPost.postId} className={`px-3 py-2 ${isOwnPage(discussionPost.postId) ? '' : 'cursor-pointer'} ${isSpotlightDiscussionPost ? 'bg-ink/10' : ''} ${commentIsRevealed ? 'bg-ink/[0.04]' : ''}`} onMouseDown={handleItemMouseDown} onClick={(e) => handleItemClick(e, discussionPost.postId)}>
                                                             {replyToPost && <div className="flex items-center gap-1 text-[13px]/5 text-ink-muted">
                                                                 <div className="ml-4 h-2.5 w-4 flex-none self-end rounded-tl border-t border-l border-line-strong"></div>
-                                                                <ObjectUrlImageComponent className="size-4 flex-none rounded-full bg-surface object-cover" file={replyToPostPosterPic} />
-                                                                <p className="min-w-0 truncate">{getMessageLines(replyToPost.message).messageLines[0]}</p>
+                                                                {replyToPostHidden ? <div className="size-4 flex-none rounded-full bg-surface" /> : <ObjectUrlImageComponent className="size-4 flex-none rounded-full bg-surface object-cover" file={replyToPostPosterPic} />}
+                                                                <p className="min-w-0 truncate">{replyToPostHidden ? placeholderText(replyToPost) : getMessageLines(shownMessage(replyToPost)).messageLines[0]}</p>
                                                             </div>}
-                                                            <div className="flex gap-2">
+                                                            {commentShowAsPlaceholder ? <div className="flex items-center gap-2">
+                                                                <div className="size-8 flex-none rounded-full bg-surface" />
+                                                                <p className="min-w-0 flex-1 text-[14px]/5 text-ink-muted">{placeholderText(discussionPost)}{renderShowLink(discussionPost)}</p>
+                                                            </div> : <div className="flex gap-2">
                                                                 <ObjectUrlImageComponent className={`size-8 ${avatarClassName}`} file={posterPic} onClick={(e) => handleClickAddress(e, `/profile/${discussionPost.poster}`)} />
                                                                 <div className="min-w-0 flex-1">
                                                                     <div className="flex items-center gap-1 text-[14px]/5">
@@ -566,21 +649,19 @@ function PostComponent(props: PostComponentProps) {
                                                                         <span className="min-w-0 truncate text-[13px] text-ink-muted" title={`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}>{`Age ${posterAge} · ${getIdentityStatus(posterState)} · Stake ${posterStake}`}</span>
                                                                         <span className="text-[13px] text-ink-muted" aria-hidden="true">·</span>
                                                                         <a className="whitespace-nowrap text-[13px] text-ink-muted hover:underline" href={`https://scan.idena.io/transaction/${discussionPost.txHash}`} target="_blank" rel="noopener noreferrer" title={`${displayDate}, ${displayTime}`}>{getDisplayTimeAgo(discussionPost.timestamp)}</a>
+                                                                        <PostMenuComponent post={discussionPost} small />
                                                                     </div>
                                                                     <div className="max-h-[9999px] text-[14px]/5 text-ink">
-                                                                        <p className="[word-break:break-word]">{messageLines.map((line, i, arr) => <>{line}{arr.length - 1 !== i && <br />}</>)}</p>
+                                                                        {isPostTextPending(discussionPost) ? <PendingPostContentComponent post={discussionPost} kind="text" /> : <p className="[word-break:break-word]">{messageLines.map((line, i, arr) => <Fragment key={i}>{line}{arr.length - 1 !== i && <br />}</Fragment>)}</p>}
                                                                     </div>
-                                                                    {discussionPost.image && <div className={`mt-2 ${getMediaWrapperClassName(discussionPost)}`}>
-                                                                        <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line hover:cursor-pointer" file={discussionPost.image} onClick={(e) => handleExpandImageModal(e, discussionPost.image!, discussionPost.cid)} />
-                                                                        {renderMediaRetry(discussionPost)}
-                                                                    </div>}
-                                                                    <div className="-ml-1.5 flex gap-4 text-[13px] text-ink-muted">
+                                                                    {renderMedia(discussionPost, 'mt-2', 'max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line', 'w-full sm:max-w-74')}
+                                                                    {commentIsRevealed ? renderRevealedBar(discussionPost) :                                                                     <div className="-ml-1.5 flex gap-4 text-[13px] text-ink-muted">
                                                                         <button type="button" aria-label="Reply" title="Reply" className={`${commentActionButtonClassName} hover:bg-comment/20 hover:text-comment`} onClick={() => setDiscussReplyToPostIdHandler(replyPost, discussionPost.postId)}>
                                                                             <ReplyIcon className="size-4" />
                                                                         </button>
                                                                         <div className={`flex items-center ${likesForDiscussionPost.length ? 'text-like' : ''}`}>
-                                                                            <button type="button" aria-label="Like" title="Like" className={`${commentActionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${discussionPost.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${discussionPost.postId}`, discussionPost.postId, discussParentId)}>
-                                                                                <HeartIcon className="size-4" />
+                                                                            <button type="button" aria-label={likeLabel(discussionPost.postId)} title={likeLabel(discussionPost.postId)} className={`${commentActionButtonClassName} hover:bg-like/20 hover:text-like ${submittingLike === `${uniqueKey}-${discussionPost.postId}` ? 'bg-like/10 text-like' : ''}`} onClick={(e) => localSubmitLikeHandler(e, `${uniqueKey}-${discussionPost.postId}`, discussionPost.postId)}>
+                                                                                <HeartIcon className="size-4" filled={isPostLikedByYou(discussionPost.postId)} />
                                                                             </button>
                                                                             {likesForDiscussionPost.length ? <button type="button" className="-ml-0.5 cursor-pointer hover:underline" onClick={(e) => handleOpenLikesModal(e, likesForDiscussionPost)}>{likesForDiscussionPost.length}<span className="sr-only"> likes</span></button> : null}
                                                                         </div>
@@ -590,44 +671,54 @@ function PostComponent(props: PostComponentProps) {
                                                                             </button>
                                                                             {postTips.totalAmount ? <button type="button" className="-ml-0.5 cursor-pointer hover:underline" onClick={(e) => handleOpenTipsModal(e, postTips.tips)}>{getShortDisplayTipAmount(postTips.totalAmount)}<span className="sr-only"> iDNA</span></button> : null}
                                                                         </div>
-                                                                    </div>
+                                                                    </div>}
                                                                 </div>
-                                                            </div>
+                                                            </div>}
                                                         </li>
                                                     );
                                                 })}
                                             </ul>
                                             {!isBreakingChangeDisabled && <>
                                                 {discussReplyToPost && <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[13px] text-ink-muted">
-                                                    <p className="min-w-0 flex-1 truncate">Replying to <span className="text-link">{getDisplayAddressShort(discussReplyToPost!.poster, postersRef.current[discussReplyToPost!.poster])}</span>: {getMessageLines(discussReplyToPost!.message).messageLines[0]}</p>
+                                                    {resolveDisplay(discussReplyToPost!.postId) === 'visible'
+                                                        ? <p className="min-w-0 flex-1 truncate">Replying to <span className="text-link">{getDisplayAddressShort(discussReplyToPost!.poster, postersRef.current[discussReplyToPost!.poster])}</span>: {getMessageLines(shownMessage(discussReplyToPost!)).messageLines[0]}</p>
+                                                        : <p className="min-w-0 flex-1 truncate">Replying to: {placeholderText(discussReplyToPost!)}</p>}
                                                     <button type="button" aria-label="Cancel reply" title="Cancel reply" className="inline-flex size-6 flex-none cursor-pointer items-center justify-center rounded-full text-ink hover:bg-ink/10" onClick={() => setDiscussReplyToPostIdHandler(replyPost)}>
                                                         <CloseIcon className="size-3.5" />
                                                     </button>
                                                 </div>}
                                                 <div className="border-t border-line px-3 py-2">
-                                                    <textarea
-                                                        id={`post-input-${uniqueKey}-${replyPost.postId}`}
-                                                        rows={2}
-                                                        className="block w-full field-sizing-content min-h-[26px] max-h-[312px] resize-none bg-transparent py-1 text-[14px]/5 text-ink outline-none placeholder:text-ink-muted scrollbar-thin"
-                                                        placeholder="Post your comment"
-                                                        disabled={postActionDisabled}
-                                                    />
-                                                    {postMediaAttachment && <div className="my-2">
-                                                        <ObjectUrlImageComponent className="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line" file={postMediaAttachment.file} />
-                                                    </div>}
-                                                    <div className="pt-1">
-                                                        <ComposerToolbarComponent
-                                                            compact
-                                                            hasAttachment={!!postMediaAttachment}
-                                                            onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${replyPost.postId}`, 'post')}
-                                                            onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${replyPost.postId}`)}
-                                                            copyTxId={`post-copytx-${uniqueKey}-${replyPost.postId}`}
-                                                            onCopyTx={(e) => localCopyPostTxHandler(e, `${uniqueKey}-${replyPost.postId}`, discussReplyToPostId, discussParentId)}
-                                                            submitText={submittingPost === `${uniqueKey}-${replyPost.postId}` ? '...' : 'Reply'}
-                                                            onSubmit={(e) => localSubmitPostHandler(e, `${uniqueKey}-${replyPost.postId}`, discussReplyToPostId, discussParentId)}
-                                                            submitDisabled={postActionDisabled}
+                                                    {!sessionVerified ? <LoginPromptComponent action="comment" className="py-0" /> : <>
+                                                        <OwnBanNoticeComponent postersAddress={postersAddress} className="mb-2" />
+                                                        <textarea
+                                                            id={`post-input-${uniqueKey}-${replyPost.postId}`}
+                                                            rows={2}
+                                                            className="block w-full field-sizing-content min-h-[26px] max-h-[312px] resize-none bg-transparent py-1 text-[14px]/5 text-ink outline-none placeholder:text-ink-muted scrollbar-thin"
+                                                            placeholder="Post your comment"
+                                                            disabled={inputPostDisabled || submitting}
                                                         />
-                                                    </div>
+                                                        {postMediaAttachments.length > 0 && <div className="my-2">
+                                                            <MediaGalleryComponent
+                                                                files={postMediaAttachments.map((attachment) => attachment.file)}
+                                                                singleClassName="max-h-80 max-w-full sm:max-w-74 size-auto rounded-2xl border border-line"
+                                                                gridClassName="w-full sm:max-w-74"
+                                                                onRemove={(e, index) => removeMediaHandler(e, `${uniqueKey}-${replyPost.postId}`, index)}
+                                                                onReorder={(from, to) => reorderMediaHandler(`${uniqueKey}-${replyPost.postId}`, from, to)}
+                                                            />
+                                                        </div>}
+                                                        <div className="pt-1">
+                                                            <ComposerToolbarComponent
+                                                                compact
+                                                                attachmentCount={postMediaAttachments.length}
+                                                                maxAttachments={MAX_POST_MEDIA_ITEMS}
+                                                                onAddImage={(e) => handleOpenAddMediaModal(e, `${uniqueKey}-${replyPost.postId}`, 'post')}
+                                                                onRemoveImage={(e) => removeMediaHandler(e, `${uniqueKey}-${replyPost.postId}`)}
+                                                                submitText={submittingPost === `${uniqueKey}-${replyPost.postId}` ? '...' : 'Reply'}
+                                                                onSubmit={(e) => localSubmitPostHandler(e, `${uniqueKey}-${replyPost.postId}`, discussReplyToPostId, discussParentId)}
+                                                                submitDisabled={inputPostDisabled || submitting}
+                                                            />
+                                                        </div>
+                                                    </>}
                                                 </div>
                                             </>}
                                         </div>}

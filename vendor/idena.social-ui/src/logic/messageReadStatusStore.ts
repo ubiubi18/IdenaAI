@@ -1,11 +1,9 @@
-import { getDb, MESSAGE_READ_STATUS_STORE } from './db';
-import { persistentCacheEnabled } from './contentCachePolicy';
+import { deleteByOwner, getDb, MESSAGE_READ_STATUS_STORE } from './db';
 
 export type StoredMessageReadStatus = { messageId: string; owner: string; read: boolean };
 
 export const loadMessageReadStatusCache = async (owner: string) => {
     const storedMessageReadStatus = new Map<string, boolean>();
-    if (!persistentCacheEnabled) return storedMessageReadStatus;
 
     try {
         const db = await getDb();
@@ -26,7 +24,6 @@ export const loadMessageReadStatusCache = async (owner: string) => {
 };
 
 export const cacheMessageReadStatus = async (messageId: string, read: boolean, owner: string) => {
-    if (!persistentCacheEnabled) return;
     try {
         const db = await getDb();
         if (!db) return;
@@ -47,3 +44,5 @@ export const clearMessageReadStatusCache = async () => {
         console.warn('could not clear content caches', error);
     }
 };
+
+export const clearMessageReadStatusCacheForOwner = (owner: string) => deleteByOwner(MESSAGE_READ_STATUS_STORE, [owner.toLowerCase()]);

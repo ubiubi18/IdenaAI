@@ -22,6 +22,8 @@ export type DesktopMessageCryptoResponse = {
         plaintext?: string;
         role?: 'sender' | 'recipient' | 'both';
         version?: string;
+        pubkey?: string;
+        message?: import('./messageFormat').DecodedMessage | null;
     };
     error?: {message?: string};
 };

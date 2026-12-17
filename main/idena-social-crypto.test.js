@@ -3,6 +3,10 @@
 const crypto = require('crypto')
 const {decrypt} = require('eciesjs')
 const {keccak_256: keccak256, sha3_256: sha3256} = require('js-sha3')
+const {encodePrivateMessage} = require('./idena-social-v7-bundle')
+const {
+  ProtoCallContractAttachment,
+} = require('../renderer/shared/models/proto/models_pb')
 const {
   SOCIAL_CONTRACT_ADDRESS,
   createIdenaSocialCryptoService,
@@ -50,6 +54,7 @@ function utf8EventArg(value) {
 function createRpcHarness(privateKey) {
   const address = privateKeyToAddress(privateKey).toLowerCase()
   let receipt = null
+  let transaction = null
   const calls = []
 
   const rpcCall = jest.fn(async ({method, params}) => {
@@ -59,6 +64,7 @@ function createRpcHarness(privateKey) {
       return {result: encryptExportedKey(privateKey, params[0])}
     }
     if (method === 'bcn_txReceipt') return {result: receipt}
+    if (method === 'bcn_transaction') return {result: transaction}
     return {error: {message: 'unexpected_rpc_method'}}
   })
 
@@ -66,6 +72,9 @@ function createRpcHarness(privateKey) {
     address,
     calls,
     rpcCall,
+    setTransaction(value) {
+      transaction = value
+    },
     setReceipt(nextReceipt) {
       receipt = nextReceipt
     },
@@ -348,5 +357,157 @@ describe('idena.social host message crypto', () => {
       service({operation: 'status', address: 'not-an-address'})
     ).resolves.toEqual({error: {message: 'invalid_crypto_address'}})
     expect(harness.rpcCall).not.toHaveBeenCalled()
+  })
+})
+
+describe('v7 encrypted message bridge interoperability', () => {
+  // Upstream uses WebCrypto; Jest's Node sandbox does not install this global.
+  beforeAll(() => {
+    global.crypto = crypto.webcrypto
+  })
+
+  async function fixture(kind = 'private') {
+    const senderKey = randomPrivateKey()
+    const readerKey = randomPrivateKey()
+    const sender = privateKeyToAddress(senderKey).toLowerCase()
+    const harness = createRpcHarness(readerKey)
+    const participants = [senderKey, readerKey].map((key) => ({
+      address: privateKeyToAddress(key).toLowerCase(),
+      pubkey: privateKeyToPublicKey(key).toString('hex'),
+    }))
+    const body = {
+      text: 'Local v7 interoperability fixture',
+      replyToMessageId: '1',
+    }
+    const content = await encodePrivateMessage(kind, participants, body)
+    const txHash = `0x${'ab'.repeat(32)}`
+    const contract = '0x4f6b6ecc66d23ae91ff8074a56e840e9623e5ce6'
+    const attachment = new ProtoCallContractAttachment()
+    attachment.setMethod('sendMessage')
+    attachment.setArgsList([Buffer.from('{}'), content])
+    const transaction = {
+      hash: txHash,
+      type: 'callContract',
+      from: sender,
+      to: contract,
+      payload: `0x${Buffer.from(attachment.serializeBinary()).toString('hex')}`,
+    }
+    const receipt = {
+      txHash,
+      contract,
+      method: 'sendMessage',
+      success: true,
+      events: [
+        {
+          contract,
+          event: 'sendMessage',
+          args: [sender, '0x01000000000000000000000000000000'],
+        },
+      ],
+    }
+    harness.setTransaction(transaction)
+    harness.setReceipt(receipt)
+    return {
+      harness,
+      transaction,
+      receipt,
+      body,
+      participants,
+      request: {
+        operation: 'decrypt-message-v7',
+        address: harness.address,
+        sender,
+        txHash,
+        contentHex: `0x${Buffer.from(content).toString('hex')}`,
+      },
+      dispose() {
+        senderKey.fill(0)
+        readerKey.fill(0)
+      },
+    }
+  }
+
+  it.each(['private', 'clear'])(
+    'opens %s v7 content only through the verified node transaction',
+    async (kind) => {
+      const f = await fixture(kind)
+      try {
+        const service = createIdenaSocialCryptoService({
+          rpcCall: f.harness.rpcCall,
+        })
+        await expect(service(f.request)).resolves.toEqual({
+          result: {
+            version: 'host-v7',
+            message: {
+              kind,
+              participants: f.participants.map((p) => p.address),
+              body: f.body,
+            },
+          },
+        })
+        const status = await service({
+          operation: 'status',
+          address: f.harness.address,
+        })
+        expect(status.result).toEqual({
+          available: true,
+          version: 'host-v7',
+          pubkey: `0x${f.participants[1].pubkey}`,
+        })
+      } finally {
+        f.dispose()
+      }
+    }
+  )
+
+  it('refuses substituted sender, payload, receipt and transaction before accessing the identity key', async () => {
+    const f = await fixture()
+    try {
+      const service = createIdenaSocialCryptoService({
+        rpcCall: f.harness.rpcCall,
+      })
+      const other = `0x${'cd'.repeat(20)}`
+      const mutations = [
+        () => ({
+          ...f.request,
+          contentHex: `0x02${f.request.contentHex.slice(4)}`,
+        }),
+        () => ({...f.request, sender: other}),
+        () => {
+          f.harness.setReceipt({...f.receipt, success: false})
+          return f.request
+        },
+        () => {
+          f.harness.setReceipt({...f.receipt, contract: other})
+          return f.request
+        },
+        () => {
+          f.harness.setTransaction({
+            ...f.transaction,
+            hash: `0x${'ef'.repeat(32)}`,
+          })
+          return f.request
+        },
+        () => {
+          f.harness.setTransaction({...f.transaction, from: other})
+          return f.request
+        },
+        () => {
+          f.harness.setTransaction({...f.transaction, to: other})
+          return f.request
+        },
+      ]
+      for (const mutate of mutations) {
+        f.harness.setReceipt(f.receipt)
+        f.harness.setTransaction(f.transaction)
+        const response = await service(mutate())
+        expect(response.error).toBeDefined()
+      }
+      expect(
+        f.harness.calls.some((call) => call.method === 'dna_exportKey')
+      ).toBe(false)
+    } finally {
+      f.dispose()
+    }
   })
 })

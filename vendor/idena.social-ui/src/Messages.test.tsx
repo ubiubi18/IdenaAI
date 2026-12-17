@@ -16,8 +16,8 @@ vi.mock('react', async importOriginal => {
         useReducer: () => [0, () => {}],
         useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
-            // The fifth state slot is the recipient list in Messages.
-            if (state.hookIndex++ !== 4) return [initial, () => {}];
+            // The fourth state slot is the recipient list in Messages.
+            if (state.hookIndex++ !== 3) return [initial, () => {}];
             return [state.recipients, (next: string[] | ((current: string[]) => string[])) => {
                 state.recipients = typeof next === 'function' ? next(state.recipients) : next;
             }];
@@ -25,10 +25,12 @@ vi.mock('react', async importOriginal => {
     };
 });
 
+vi.mock('./logic/desktopBootstrap', () => ({ isEmbeddedDesktopFrame: () => true }));
+vi.mock('./AppContext', () => ({ useAppContext: () => state.context }));
+
 vi.mock('react-router', () => ({
     useNavigate: () => () => {},
     useLocation: () => ({ key: 'message-retry', pathname: '/messages' }),
-    useOutletContext: () => state.context,
 }));
 
 const findSendButton = (node: any): any => {
@@ -45,12 +47,16 @@ const findSendButton = (node: any): any => {
 };
 
 describe('message composer retry', () => {
-    it.each(['rpc', 'idena-app'])('keeps the buyer recipient after handing off a %s send', async makePostsWith => {
+    it.each(['rpc', 'key'])('keeps the buyer recipient after handing off a %s send', async loginMethod => {
         const buyer = `0x${'b'.repeat(40)}`;
         state.hookIndex = 0;
         state.recipients = [buyer];
         state.context = {
-            makePostsWith,
+            loginMethod,
+            sessionVerified: true,
+            canUseMessages: true,
+            messageReadStatusRef: { current: new Map() },
+            unreadMessagesThisVisitRef: { current: new Set() },
             postersRef: { current: { [buyer]: { pubkey: 'buyer-public-key' } } },
             postMediaAttachmentsRef: { current: {} },
             postersAddress: `0x${'a'.repeat(40)}`,
@@ -67,11 +73,11 @@ describe('message composer retry', () => {
         await sendButton.props.onClick();
 
         expect(state.recipients).toEqual([buyer]);
-        if (makePostsWith === 'rpc') {
-            expect(state.context.handleOpenRpcSendMessageModal).toHaveBeenCalledWith('main', [buyer], undefined);
+        if (loginMethod === 'rpc') {
+            expect(state.context.handleOpenRpcSendMessageModal).toHaveBeenCalledWith('main', [buyer], 'private', undefined);
             expect(state.context.submitMessageHandler).not.toHaveBeenCalled();
         } else {
-            expect(state.context.submitMessageHandler).toHaveBeenCalledWith('main', [buyer], undefined);
+            expect(state.context.submitMessageHandler).toHaveBeenCalledWith('main', [buyer], 'private', undefined);
         }
     });
 });

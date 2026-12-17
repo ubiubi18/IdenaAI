@@ -2,11 +2,17 @@ const crypto = require('crypto')
 const {decrypt, encrypt} = require('eciesjs')
 const {keccak_256: keccak256, sha3_256: sha3256} = require('js-sha3')
 const {
+  decodePrivateMessage,
+  readRpcTxPayload,
+} = require('./idena-social-v7-bundle')
+const {
   privateKeyToAddress,
   privateKeyToPublicKey,
 } = require('./utils/idena-crypto')
 
 const SOCIAL_CRYPTO_VERSION = 'host-v1'
+const SOCIAL_CRYPTO_V7_VERSION = 'host-v7'
+const SOCIAL_V7_CONTRACT_ADDRESS = '0x4f6b6ecc66d23ae91ff8074a56e840e9623e5ce6'
 const SOCIAL_CONTRACT_ADDRESS = '0x840e092e31e9656ff15e541505039ed77585338e'
 const SOCIAL_CRYPTO_MAX_PLAINTEXT_BYTES = 256 * 1024
 const SOCIAL_CRYPTO_MAX_CIPHERTEXT_BYTES =
@@ -90,7 +96,14 @@ function validateSocialCryptoRequest(payload = {}) {
   if (!isPlainObject(payload)) return 'invalid_crypto_request'
 
   const {operation, address} = payload
-  if (!['status', 'encrypt-message', 'decrypt-message'].includes(operation)) {
+  if (
+    ![
+      'status',
+      'encrypt-message',
+      'decrypt-message',
+      'decrypt-message-v7',
+    ].includes(operation)
+  ) {
     return 'unsupported_crypto_operation'
   }
   if (!isIdenaAddress(address)) return 'invalid_crypto_address'
@@ -101,6 +114,20 @@ function validateSocialCryptoRequest(payload = {}) {
     )
       ? null
       : 'invalid_crypto_request'
+  }
+
+  if (operation === 'decrypt-message-v7') {
+    return Object.keys(payload).length === 5 &&
+      Object.keys(payload).every((key) =>
+        ['operation', 'address', 'sender', 'contentHex', 'txHash'].includes(key)
+      ) &&
+      isTxHash(payload.txHash) &&
+      isIdenaAddress(payload.sender) &&
+      typeof payload.contentHex === 'string' &&
+      /^0x(?:[0-9a-fA-F]{2})+$/u.test(payload.contentHex) &&
+      payload.contentHex.length <= 2 + 2 * 1024 * 1024
+      ? null
+      : 'invalid_decrypt_request'
   }
 
   if (operation === 'encrypt-message') {
@@ -352,9 +379,83 @@ function createIdenaSocialCryptoService({rpcCall}) {
 
     try {
       if (payload.operation === 'status') {
-        return await withNodePrivateKey(rpcCall, payload.address, async () => ({
-          result: {available: true, version: SOCIAL_CRYPTO_VERSION},
-        }))
+        return await withNodePrivateKey(
+          rpcCall,
+          payload.address,
+          async (privateKey) => ({
+            result: {
+              available: true,
+              version: SOCIAL_CRYPTO_V7_VERSION,
+              pubkey: `0x${Buffer.from(
+                privateKeyToPublicKey(privateKey)
+              ).toString('hex')}`,
+            },
+          })
+        )
+      }
+
+      if (payload.operation === 'decrypt-message-v7') {
+        const v7Receipt = normalizeRpcResult(
+          await rpcCall({method: 'bcn_txReceipt', params: [payload.txHash]}),
+          'message_receipt_unavailable'
+        )
+        const sender = payload.sender.toLowerCase()
+        if (
+          !v7Receipt ||
+          v7Receipt.success !== true ||
+          String(v7Receipt.contract || '').toLowerCase() !==
+            SOCIAL_V7_CONTRACT_ADDRESS ||
+          v7Receipt.method !== 'sendMessage' ||
+          String(v7Receipt.txHash || '').toLowerCase() !==
+            payload.txHash.toLowerCase()
+        ) {
+          throw new Error('unverified_message_transaction')
+        }
+        const v7Event =
+          Array.isArray(v7Receipt.events) &&
+          v7Receipt.events.find(
+            (candidate) =>
+              candidate?.event === 'sendMessage' &&
+              String(candidate.contract || '').toLowerCase() ===
+                SOCIAL_V7_CONTRACT_ADDRESS &&
+              Array.isArray(candidate.args) &&
+              candidate.args[0]?.toLowerCase() === sender &&
+              /^0x[0-9a-fA-F]{32}$/u.test(candidate.args[1] || '') &&
+              !/^0x0{32}$/u.test(candidate.args[1])
+          )
+        if (!v7Event) throw new Error('unverified_message_event')
+        const transaction = normalizeRpcResult(
+          await rpcCall({method: 'bcn_transaction', params: [payload.txHash]}),
+          'message_transaction_unavailable'
+        )
+        const args = readRpcTxPayload(transaction, {
+          txHash: payload.txHash,
+          contract: SOCIAL_V7_CONTRACT_ADDRESS,
+          method: 'sendMessage',
+          sender,
+        })
+        const content = Buffer.from(payload.contentHex.slice(2), 'hex')
+        if (
+          !args ||
+          args.length !== 2 ||
+          !Buffer.from(args[1]).equals(content)
+        ) {
+          throw new Error('unverified_message_content')
+        }
+        return await withNodePrivateKey(
+          rpcCall,
+          payload.address,
+          async (privateKey, address) => ({
+            result: {
+              version: SOCIAL_CRYPTO_V7_VERSION,
+              message:
+                (await decodePrivateMessage(content, sender, {
+                  address,
+                  privateKey,
+                })) || null,
+            },
+          })
+        )
       }
 
       if (payload.operation === 'encrypt-message') {

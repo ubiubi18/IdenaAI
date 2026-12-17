@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/N3CR0M4NC3R-dev/idena.social.git",
+  "release": "v7.0.0",
+  "commit": "6a03e92919cac1cd5a858c8bdf817a3f803c492d",
+  "localPolicy": {
+    "testContractRunner": true,
+    "dependencySecurityResolutions": true
+  }
+}

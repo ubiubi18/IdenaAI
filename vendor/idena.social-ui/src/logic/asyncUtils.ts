@@ -1,81 +1,23 @@
-import { create, toBinary } from "@bufbuild/protobuf";
 import Decimal from "decimal.js";
 import imageType from 'image-type';
 import isSvg from 'is-svg';
 import { decrypt, encrypt } from "eciesjs";
-import { calculateMaxFee, cleanDisplayText, decodeBlockBodyTransactions, decryptAESGCM, dna2num, dnaBase, extractPubKeyAddressFromPrivateKey, extractSenderInfoFromRawTx, getCallTransaction, getMakePostTransactionPayload, getSendMessageTransactionPayload, hex2str, hexToDecimal, isValidLowerCaseAddress, likeEmoji, sanitizeStr, str2bytes } from "./utils";
-import { normalizeWebAppUrl } from './webAppUrl';
-import { CallContractAttachment, ProtoStoreToIpfsAttachmentSchema, contractArgumentFormat, hexToUint8Array, toHexString, Transaction, transactionType, type ContractArgumentFormatValue, type TransactionTypeValue } from "idena-sdk-js-lite";
-import ErrorLoadingMedia from '../assets/error-loading-media.png';
-import type { EventTransaction } from "../App.exports";
-import { keccak256, sha3_256 } from "js-sha3";
-import { getSocialContractByAddress, stripKnownSocialPostIdPrefix } from "./socialContracts";
-import { cacheTip } from "./tipsStore";
-import { cachePoster, isPosterMissingOrStale } from "./postersStore";
+import { calculateMaxFee, cleanDisplayText, decodeBlockBodyTransactions, getMakePostTransactionPayload, getSendMessageTransactionPayload, hex2str, isValidAddress, sanitizeStr, decryptAESGCM, extractSenderInfoFromRawTx, extractPubkeyAddressFromPrivateKey } from "./utils";
+import { CallContractAttachment, contractArgumentFormat, hexToUint8Array, publicKeyToAddress, toHexString, Transaction, transactionType, type TransactionTypeValue } from "idena-sdk-js-lite";
+// Inlined as a data URL: it stands in for media that failed to load, often because the network is down, so it must load without it.
+import ErrorLoadingMedia from '../assets/error-loading-media.png?inline';
+import { cachePoster, completePoster, isPosterMissingOrStale } from "./postersStore";
 import { cachePost } from "./postsStore";
-import { cacheMessage } from "./messagesStore";
-import { getTopicFromChannelId } from './topics';
-import { readDesktopBootstrap } from './desktopBootstrap';
-
-export const breakingChanges = {
-    v3: { timestamp: 1767578641 },
-    v5: { timestamp: 1767946325, block: 10219188, postIdPrefix: 'preV5:' },
-    v9: { timestamp: 1775551992, block: 10604687, postIdPrefix: 'preV9:' },
-    v10: { timestamp: 1775992052, block: 10627018, postIdPrefix: 'preV10:' },
-    v11: { timestamp: 1777976356, block: 10727655, postIdPrefix: 'preV11:' },
-    v12: { timestamp: 1781956251, block: 10929805, postIdPrefix: 'preV12:' },
-};
-
-const getContractEra = (timestamp: number, contractAddress?: string) => {
-    const contract = getSocialContractByAddress(contractAddress);
-
-    if (contract?.id === 'v11') {
-        return { preV3: false, preV5: false, preV9: false, preV10: false, preV11: false, preV12: true, postIdPrefix: contract.postIdPrefix };
-    }
-    if (contract?.id === 'v10') {
-        return { preV3: false, preV5: false, preV9: false, preV10: false, preV11: true, preV12: true, postIdPrefix: contract.postIdPrefix };
-    }
-    if (contract?.id === 'v9') {
-        return { preV3: false, preV5: false, preV9: false, preV10: true, preV11: true, preV12: true, postIdPrefix: contract.postIdPrefix };
-    }
-    if (contract?.id === 'v5') {
-        return { preV3: false, preV5: false, preV9: true, preV10: true, preV11: true, preV12: true, postIdPrefix: contract.postIdPrefix };
-    }
-    if (contract?.id === 'v1') {
-        return { preV3: timestamp < breakingChanges.v3.timestamp, preV5: true, preV9: true, preV10: true, preV11: true, preV12: true, postIdPrefix: contract.postIdPrefix };
-    }
-
-    const preV3 = timestamp < breakingChanges.v3.timestamp;
-    const preV5 = timestamp < breakingChanges.v5.timestamp;
-    const preV9 = timestamp < breakingChanges.v9.timestamp;
-    const preV10 = timestamp < breakingChanges.v10.timestamp;
-    const preV11 = timestamp < breakingChanges.v11.timestamp;
-    const preV12 = timestamp < breakingChanges.v12.timestamp;
-    const postIdPrefix = preV5
-        ? breakingChanges.v5.postIdPrefix
-        : preV9
-            ? breakingChanges.v9.postIdPrefix
-            : preV10
-                ? breakingChanges.v10.postIdPrefix
-                : preV11
-                    ? breakingChanges.v11.postIdPrefix
-                    : preV12
-                        ? breakingChanges.v12.postIdPrefix
-                        : '';
-
-    return { preV3, preV5, preV9, preV10, preV11, preV12, postIdPrefix };
-};
-
-const prefixContractPostId = (postId: string, postIdPrefix: string) =>
-    postIdPrefix ? postIdPrefix + stripKnownSocialPostIdPrefix(postId) : postId;
+import { cacheAnyMessage } from "./messagesStore";
+import { isAddressBanned } from "./moderation";
+import { getMaxFeeFromReceipt, sendSignedCall, sendViaIdenaApp, type CallContractArg, type CallReceipt, type SentTx, type TxSigner, type UnlockKey } from "./signedTx";
+import { readRawTxPayload, readRpcTxPayload, tipToBaseUnits, type PayloadExpectation } from "./contract";
+import { encodePrivateMessage, encodePublicMessage, type MessageBody, type MessageKind } from "./messageFormat";
+import { ERROR_LOADING_MEDIA_FILE_NAME, getAvMediaType, getMediaKind, sniffMediaFormat, splitPostMedia, withoutMediaDetails } from "./media";
 
 export const supportedImageTypes = ['image/apng', 'image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/svg+xml', 'image/webp'];
-export const supportedVideoTypes = ['audio/mpeg', 'audio/mp4', 'audio/ogg', 'video/mp4', 'video/webm', 'video/ogg'];
-export const MAX_POST_MEDIA_BYTES_RPC = 1024 * 1024;
-export const MAX_POST_MEDIA_BYTES_IDENA_APP = 1024 * 5;
-
-const PLACEHOLDER_IPFS_URL = 'ipfs://bafybeigdyrzt5z4jj7f26dx3e6nqoeqcn2xyv4lrfjltx3dyx47n56lcfi';
-const PLACEHOLDER_IPFS_CID_BYTES = new Uint8Array(34).fill(1);
+const supportedVideoAndSoundTypes = ['video/mp4', 'video/webm', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/ogg', 'audio/webm'];
+export const mediaInputAccept = [...supportedImageTypes, ...supportedVideoAndSoundTypes, '.mp4', '.webm', '.mp3', '.m4a', '.ogg', '.oga', '.opus'].join(',');
 
 export const identityStateConversion: Record<number, string> = {
     0: 'Undefined',
@@ -98,18 +40,23 @@ export type Post = {
     channelPostId: string,
     message: string,
     messageResolved: boolean,
+    // As the contract emits them: each media and each type joined with commas (see splitPostMedia).
     media: string,
+    mediaType?: string,
     mediaResolved: boolean,
+    mediaItems?: MediaItem[],
     txHash: string,
     replyToPostId: string,
     postLevel: 'Post' | 'Reply' | 'Comment',
     isLike: boolean,
-    image?: File,
-    video?: File,
-    cid?: string,
-    contractAddress?: string,
     orphaned: boolean,
+    // By its author: its content is gone; its replies stay, under a placeholder.
+    deleted?: boolean,
+    // Hidden or deleted when scanned: its text and media are fetched from its payload when it shows.
+    payloadPending?: boolean,
 };
+// cid is empty for media stored in the post itself.
+export type MediaItem = { file: File, cid: string };
 export type Message = {
     timestamp: number,
     txHash: string,
@@ -121,10 +68,12 @@ export type Message = {
     message: string,
     messageResolved: boolean,
     media: string,
+    mediaType?: string,
     mediaResolved: boolean,
     replyToMessageId: string,
     image?: File,
     video?: File,
+    audio?: File,
     cid?: string,
     tags: string[],
     textPassword: string,
@@ -132,10 +81,16 @@ export type Message = {
     sendersDetails_atTimeOfMessage:  { stake: number, state: string, age: number },
     isLike: boolean,
     orphaned: boolean,
+    kind: MessageKind,
 };
 
-export type Poster = { address: string, stake: string, age: number, pubkey: string, state: string, name?: string, bio?: string, picture?: File | null, robohash1?: File, robohash5?: File, fetchedAt?: number };
-export type Tip = { postId: string, txHash: string, timestamp: number, tipper: string, tipperDetails_atTimeOfTip: { stake: number, state: string, age: number }, amount: number, burnAmount: number };
+// incomplete: part of the last lookup failed, so it's looked up again sooner (isPosterMissingOrStale).
+// pictureUnavailable: the profile picture couldn't be read, and no earlier lookup read it (completePoster).
+export type Poster = { address: string, stake: string, age: number, pubkey: string, state: string, name?: string, bio?: string, picture?: File | null, robohash1?: File, robohash5?: File, fetchedAt: number, incomplete?: boolean, pictureUnavailable?: boolean };
+// A poster as looked up: a part that failed to load is undefined.
+export type FetchedPoster = Omit<Poster, 'state' | 'age' | 'incomplete' | 'pictureUnavailable'> & { state?: string, age?: number };
+// amount and leftoverAmount in base units. leftoverAmount: what was sent beyond the tip, which stays in the contract.
+export type Tip = { postId: string, txHash: string, timestamp: number, tipper: string, tipperDetails_atTimeOfTip: { stake: number, state: string, age: number }, amount: number, leftoverAmount: number };
 export type PostTips = { postId: string, totalAmount: number, tips: string[] };
 
 export type NodeDetails = { idenaNodeUrl: string, idenaNodeApiKey: string };
@@ -176,11 +131,11 @@ export type RpcClient = ReturnType<typeof getRpcClient>;
 
 type GetMaxFeeData = {
         from: string,
-        to?: string,
+        to: string,
         type: TransactionTypeValue,
         amount: number,
         payload: any,
-};
+}
 export const getMaxFee = async (rpcClient: RpcClient, data: GetMaxFeeData) => {
     try {
         const params: any = data;
@@ -198,124 +153,61 @@ export const getMaxFee = async (rpcClient: RpcClient, data: GetMaxFeeData) => {
     }
 };
 
-const dnaWeiToFloatString = (amount?: string) =>
-    new Decimal(amount || '0').div(new Decimal(dnaBase)).toFixed(5);
+// The indexer (api.idena.io) counts requests per IP in fixed 30 s windows and answers 429 once over its limit, or 503 when its
+// own request queue is full; neither comes with a Retry-After. So all indexer requests share this queue: at most
+// INDEXER_MAX_IN_FLIGHT at a time, and a 429/503 pauses all of them, not just the one retrying, for a growing delay (the last
+// spans a whole window). A request still refused after that fails with IndexerRateLimitedError.
+// 6 matches the browser's per-host connection limit (the indexer only speaks HTTP/1.1): more would only wait in the browser's
+// own queue, where the pause can no longer hold them back.
+const INDEXER_MAX_IN_FLIGHT = 6;
+const INDEXER_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000];
 
-const buildPostArgsValue = (
-    inputPost: string,
-    media: string[],
-    mediaType: string[],
-    replyToPostId?: string | null,
-    channelId?: string | null,
-) => JSON.stringify({
-    message: inputPost,
-    ...(replyToPostId && { replyToPostId }),
-    ...(channelId && { channelId }),
-    ...(media.length && { media }),
-    ...(mediaType.length && { mediaType }),
-});
+export class IndexerRateLimitedError extends Error {}
 
-const estimateStoreToIpfsMaxFee = async (
-    rpcClient: RpcClient,
-    address: string,
-    size: number,
-) => {
-    const payload = toBinary(
-        ProtoStoreToIpfsAttachmentSchema,
-        create(ProtoStoreToIpfsAttachmentSchema, {
-            cid: PLACEHOLDER_IPFS_CID_BYTES,
-            size,
-        }),
-    );
+let indexerInFlight = 0;
+const indexerWaiting: (() => void)[] = [];
+let indexerPausedUntil = 0;
 
-    return getMaxFee(rpcClient, {
-        from: address,
-        type: transactionType.StoreToIpfsTx,
-        amount: 0,
-        payload,
-    });
-};
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export type RpcPostCostEstimate = {
-    textStoredToIpfs: boolean,
-    imageStoredToIpfs: boolean,
-    textStoreMaxFeeDna: string,
-    imageStoreMaxFeeDna: string,
-    contractCallMaxFeeDna: string,
-    totalMaxFeeDna: string,
-};
+const fetchIndexerApi = async (url: string) => {
+    if (indexerInFlight < INDEXER_MAX_IN_FLIGHT) {
+        indexerInFlight++;
+    } else {
+        // A finishing request hands its slot straight to the next waiting one, so the count stays as is.
+        await new Promise<void>((resolve) => indexerWaiting.push(resolve));
+    }
 
-export const estimateRpcPostCost = async (
-    rpcClient: RpcClient,
-    address: string,
-    contractAddress: string,
-    makePostMethod: string,
-    inputText: string,
-    mediaFile?: File,
-    replyToPostId?: string | null,
-    channelId?: string | null,
-): Promise<RpcPostCostEstimate> => {
-    const textBytes = str2bytes(inputText);
-    const textStoredToIpfs = textBytes.length > 0;
-    const imageStoredToIpfs = !!mediaFile;
+    try {
+        for (let attempt = 0; ; attempt++) {
+            while (indexerPausedUntil > Date.now()) {
+                await sleep(indexerPausedUntil - Date.now());
+            }
 
-    const messageForContract = textStoredToIpfs ? PLACEHOLDER_IPFS_URL : inputText;
-    const mediaForContract = mediaFile ? [PLACEHOLDER_IPFS_URL] : [];
-    const mediaTypeForContract = mediaFile ? [mediaFile.type] : [];
+            const response = await fetch(url);
 
-    const argsValue = buildPostArgsValue(
-        messageForContract,
-        mediaForContract,
-        mediaTypeForContract,
-        replyToPostId,
-        channelId,
-    );
+            if (response.status === 429 || response.status === 503) {
+                if (attempt === INDEXER_RETRY_DELAYS_MS.length) {
+                    throw new IndexerRateLimitedError(`Response status: ${response.status}`);
+                }
+                indexerPausedUntil = Math.max(indexerPausedUntil, Date.now() + INDEXER_RETRY_DELAYS_MS[attempt]);
+                continue;
+            }
 
-    const args = [
-        {
-            format: contractArgumentFormat.String,
-            index: 0,
-            value: argsValue,
-        },
-    ];
+            if (!response.ok) {
+                throw new Error(`Response status: ${response.status}`);
+            }
 
-    const payload = new CallContractAttachment();
-    payload.setArgs(args);
-    payload.method = makePostMethod;
-
-    const callMaxFeeResult = await getMaxFee(rpcClient, {
-        from: address,
-        to: contractAddress,
-        type: transactionType.CallContractTx,
-        amount: 0.00001,
-        payload,
-    });
-
-    const { maxFeeDecimal: contractCallMaxFeeDna } = calculateMaxFee(
-        callMaxFeeResult,
-        messageForContract.length + JSON.stringify(mediaForContract).length,
-    );
-
-    const textStoreMaxFee = textStoredToIpfs
-        ? await estimateStoreToIpfsMaxFee(rpcClient, address, textBytes.length)
-        : '0';
-    const imageStoreMaxFee = mediaFile
-        ? await estimateStoreToIpfsMaxFee(rpcClient, address, mediaFile.size)
-        : '0';
-
-    const totalMaxFeeDna = new Decimal(contractCallMaxFeeDna)
-        .add(dnaWeiToFloatString(textStoreMaxFee))
-        .add(dnaWeiToFloatString(imageStoreMaxFee))
-        .toFixed(5);
-
-    return {
-        textStoredToIpfs,
-        imageStoredToIpfs,
-        textStoreMaxFeeDna: dnaWeiToFloatString(textStoreMaxFee),
-        imageStoreMaxFeeDna: dnaWeiToFloatString(imageStoreMaxFee),
-        contractCallMaxFeeDna,
-        totalMaxFeeDna,
-    };
+            return await response.json();
+        }
+    } finally {
+        const next = indexerWaiting.shift();
+        if (next) {
+            next();
+        } else {
+            indexerInFlight--;
+        }
+    }
 };
 
 export const getPastTxsWithIdenaIndexerApi = async (indexerApiUrl: string, contractAddress: string, limit: number, continuationToken?: string) => {
@@ -327,15 +219,7 @@ export const getPastTxsWithIdenaIndexerApi = async (indexerApiUrl: string, contr
 
         const path = `api/Contract/${contractAddress}/BalanceUpdates`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -344,17 +228,9 @@ export const getPastTxsWithIdenaIndexerApi = async (indexerApiUrl: string, contr
 
 export const getLastBlockWithIdenaIndexerApi = async (indexerApiUrl: string) => {
     try {
-        const path = `api/Block/Last`;
+        const path = `/api/Block/Last`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -365,15 +241,7 @@ export const getBlockAtWithIdenaIndexerApi = async (indexerApiUrl: string, block
     try {
         const path = `api/Block/${blockHeight}`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -395,13 +263,7 @@ export const getblockTxsWithIdenaIndexerApi = async (indexerApiUrl: string, bloc
 
             const path = `api/Block/${blockHeight}/Txs`;
 
-            const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-            if (!response.ok) {
-                throw new Error(`Response status: ${response.status}`);
-            }
-
-            const responseBody = await response.json();
+            const responseBody = await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
 
             transactions = responseBody.result ? [ ...transactions, ...responseBody.result ] : transactions;
 
@@ -424,15 +286,7 @@ export const getTxEventsWithIdenaIndexerApi = async (indexerApiUrl: string, txHa
 
         const path = `api/Transaction/${txHash}/Events`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -448,15 +302,7 @@ export const getAddressTxsWithIdenaIndexerApi = async (indexerApiUrl: string, ad
 
         const path = `api/Address/${address}/Txs`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}?${params}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}?${params}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -467,15 +313,7 @@ export const getRawTxWithIdenaIndexerApi = async (indexerApiUrl: string, txHash:
     try {
         const path = `api/Transaction/${txHash}/Raw`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -486,30 +324,22 @@ export const getTxWithIdenaIndexerApi = async (indexerApiUrl: string, txHash: st
     try {
         const path = `api/Transaction/${txHash}`;
 
-        const response = await fetch(`${indexerApiUrl}/${path}`);
-
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        const responseBody = await response.json();
-
-        return responseBody;
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
     }
 };
 
+// An error the indexer answered with, rather than a failed request (thrown, so an Error).
+const isIndexerNoDataFound = (error: unknown) =>
+    !!error && !(error instanceof Error) && (error as { message?: unknown }).message === 'no data found';
+
 export const getAddressWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Address/${posterAddress}`);
+        const path = `api/Address/${posterAddress}`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -518,13 +348,9 @@ export const getAddressWithIndexerApi = async (indexerApiUrl: string, posterAddr
 
 export const getIdentityWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Identity/${posterAddress}`);
+        const path = `api/Identity/${posterAddress}`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -533,13 +359,9 @@ export const getIdentityWithIndexerApi = async (indexerApiUrl: string, posterAdd
 
 export const getIdentityAgeWithIndexerApi = async (indexerApiUrl: string, posterAddress: string) => {
     try {
-        const response = await fetch(`${indexerApiUrl}/api/Identity/${posterAddress}/Age`);
+        const path = `api/Identity/${posterAddress}/Age`;
 
-        if (!response.ok) {
-            throw new Error(`Response status: ${response.status}`);
-        }
-
-        return await response.json();
+        return await fetchIndexerApi(`${indexerApiUrl}/${path}`);
     } catch (error: unknown) {
         console.error(error);
         return { error };
@@ -558,167 +380,6 @@ export const getChildPostIds = (parentId: string, postsTreeRef: Record<string, s
     } while (childPostId);
 
     return childPostIds;
-};
-
-type GetTransactionDetailsRpcInput = { txHash: string, timestamp: number, blockHeight?: number, contractAddress?: string };
-export const getTransactionDetailsRpc = async (
-    transactions: GetTransactionDetailsRpcInput[],
-    contractAddress: string,
-    methods: string[],
-    rpcClient: RpcClient,
-) => {
-    const transactionReceipts = await Promise.all(transactions.map((transaction) => rpcClient('bcn_txReceipt', [transaction.txHash])));
-
-    const filteredReceipts = transactionReceipts.filter((receipt) =>
-        (receipt.error && (() => { throw 'rpc unavailable'; })()) ||
-        receipt.result &&
-        receipt.result.success === true &&
-        receipt.result.contract === contractAddress.toLowerCase() &&
-        methods.includes(receipt.result.method)
-    );
-
-    const reducedTxs = transactions.reduce((acc, curr) => ({ ...acc, [curr.txHash]: curr }), {}) as Record<string, GetTransactionDetailsRpcInput>;
-    const transactionDetails = filteredReceipts.map(receipt => ({ eventArgs: receipt.result.events?.[0]?.args, eventArgs2nd: receipt.result.events?.[1]?.args, method: receipt.result.method, contractAddress, ...reducedTxs[receipt.result.txHash] }));
-
-    return transactionDetails;
-};
-
-type GetTransactionDetailsIndexerApiInput = { txHash: string, timestamp: number, blockHeight?: number, contractAddress?: string };
-export const getTransactionDetailsIndexerApi = async (
-    transactions: GetTransactionDetailsIndexerApiInput[],
-    inputIdenaIndexerApiUrl: string,
-) => {
-    const transactionReceipts = await Promise.all(transactions.map((transaction) => getTxEventsWithIdenaIndexerApi(inputIdenaIndexerApiUrl, transaction.txHash, 10)));
-
-    const filteredReceipts = transactionReceipts.map((tx, index) => ({ ...tx, txHash: transactions[index].txHash })).filter((receipt) =>
-        (receipt.error && (() => { throw 'indexer api unavailable'; })()) ||
-        receipt.result
-    );
-
-    const reducedTxs = transactions.reduce((acc, curr) => ({ ...acc, [curr.txHash]: curr }), {}) as Record<string, GetTransactionDetailsIndexerApiInput>;
-    const transactionDetails = filteredReceipts.map(receipt => ({ eventArgs: receipt.result?.[0]?.data, eventArgs2nd: receipt.result?.[1]?.data, method: receipt.result?.[0]?.eventName, ...reducedTxs[receipt.txHash] }));
-
-    return transactionDetails;
-};
-
-export const getNewPost = async (
-    transaction: EventTransaction,
-    thisChannelId: string,
-    discussPrefix: string,
-    postsRef: React.RefObject<Record<string, Post>>,
-    cacheEnabled = true,
-) => {
-    const { txHash, eventArgs, eventArgs2nd, timestamp, contractAddress } = transaction;
-    const { preV3, preV9, postIdPrefix } = getContractEra(timestamp, contractAddress);
-
-    if (!preV9 && !eventArgs2nd?.length) {
-        return { continued: true };
-    }
-
-    const poster = eventArgs[0];
-    const channelId = hex2str(eventArgs[2]);
-    const message = sanitizeStr(hex2str(eventArgs[3]));
-    const media = hex2str(eventArgs[6]);
-    const mediaType = hex2str(eventArgs[7]);
-
-    const postChannelRegex = new RegExp(String.raw`${discussPrefix}[\d]+$`, 'i');
-    const isDiscussionComment = postChannelRegex.test(channelId);
-    const isTopicPost = !!getTopicFromChannelId(channelId);
-
-    if (channelId !== thisChannelId && !isDiscussionComment && !isTopicPost) {
-        return { continued: true };
-    }
-
-    if (!message && !(media && mediaType)) {
-        return { continued: true };
-    }
-
-    let postIdRaw;
-    try {
-        postIdRaw = hexToDecimal(eventArgs[1]);
-    } catch (error) {
-        return { continued: true };
-    }
-
-    const postId = prefixContractPostId(postIdRaw, postIdPrefix);
-    if (postsRef.current[postId]) {
-        return { continued: 'already-captured' };
-    }
-
-    let replyToPostIdRaw = '';
-    try {
-        replyToPostIdRaw = preV3 ? hexToDecimal(hex2str(eventArgs[4])) : hex2str(eventArgs[4]);
-    } catch (error) {
-        return { continued: true };
-    }
-
-    let replyToPostId = '';
-
-    if (replyToPostIdRaw) {
-        replyToPostId = replyToPostIdRaw;
-
-        replyToPostId = prefixContractPostId(replyToPostId, postIdPrefix);
-    }
-
-    if (isTopicPost && replyToPostId) {
-        return { continued: true };
-    }
-
-    if (replyToPostId) {
-        const replyToPost = postsRef.current[replyToPostId];
-        const newReplyExistsAndRespectsTime = replyToPost?.timestamp ? timestamp > replyToPost.timestamp : null;
-
-        if (newReplyExistsAndRespectsTime === false) {
-            return { continued: true };
-        }
-
-        if (replyToPost?.isLike) {
-            return { continued: true };
-        }
-    }
-
-    let posterDetails_atTimeOfPost;
-    try {
-        posterDetails_atTimeOfPost = !preV9 ? {
-            stake: eventArgs2nd[1] === '0x' ? 0 : Number(dna2num(parseInt(eventArgs2nd[1], 16)).toFixed(0)),
-            state: identityStateConversion[Number(hexToDecimal(eventArgs2nd[2]))],
-            age: Number(hexToDecimal(eventArgs2nd[3])),
-        } : {
-            stake: NaN,
-            state: 'Unknown',
-            age: NaN,
-        };
-    } catch (error) {
-        return { continued: true };
-    }
-
-    const postLevel = isDiscussionComment ? 'Comment' : replyToPostId ? 'Reply' : 'Post';
-    const channelPostId = isDiscussionComment ? getPostIdFromChannelId(timestamp, channelId, discussPrefix, contractAddress) : '';
-
-    const isLike = message === likeEmoji && !!replyToPostId;
-
-    const newPost = {
-        timestamp,
-        postId,
-        poster,
-        posterDetails_atTimeOfPost,
-        channelId,
-        channelPostId,
-        txHash,
-        replyToPostId,
-        contractAddress,
-        postLevel,
-        isLike,
-        message,
-        messageResolved: false,
-        media,
-        mediaResolved: false,
-        orphaned: false,
-    } as Post;
-
-    if (cacheEnabled) await cachePost(newPost);
-
-    return { newPost };
 };
 
 export type MessagePromise = Promise<{ id: string, message: string }>;
@@ -744,23 +405,21 @@ export const getMessage = async (id: string, message: string, rpcClient: RpcClie
     return { id, message };
 };
 
-export type MediaPromise = Promise<{ id: string, image: File | undefined, video: File | undefined, mediaType: string, cid: string }>;
-export const getMedia = async (id: string, media: string, rpcClient: RpcClient, mediaPassword?: string) => {
-    let image: File | undefined;
-    let video: File | undefined;
-    let mediaType = '';
+type MediaFiles = { image: File | undefined, video: File | undefined, audio: File | undefined };
+
+export type MediaPromise = Promise<MediaFiles & { id: string, cid: string }>;
+export const getMedia = async (id: string, media: string, mediaType: string | undefined, rpcClient: RpcClient, mediaPassword?: string): MediaPromise => {
     let cid = '';
+    let bytes: Uint8Array;
 
     if (media.startsWith('ipfs://')) {
         cid = media.split('ipfs://')[1];
         const { result: getCidResult } = await rpcClient('ipfs_get', [cid], true);
 
         if (!getCidResult) {
-            image = await getErrorLoadingMediaFile();
-            return { id, image, video, mediaType, cid };
+            return { id, image: await getErrorLoadingMediaFile(), video: undefined, audio: undefined, cid };
         }
 
-        let bytes;
         if (mediaPassword) {
             // @ts-ignore: Uint8Array.fromBase64 not recognized yet
             const keyData = Uint8Array.fromBase64(mediaPassword);
@@ -768,60 +427,69 @@ export const getMedia = async (id: string, media: string, rpcClient: RpcClient, 
         } else {
             bytes = hexToUint8Array(getCidResult);
         }
-        ({ image, video, mediaType } = await getMediaFromHex(bytes));
     } else {
         // @ts-ignore: Uint8Array.fromBase64 not recognized yet
-        const bytes = Uint8Array.fromBase64(media);
-        ({ image, video, mediaType } = await getMediaFromHex(bytes));
+        bytes = Uint8Array.fromBase64(media);
     }
 
-    return { id, image, video, mediaType, cid };
+    return { id, ...await getMediaFromBytes(bytes, mediaType ?? ''), cid };
 };
 
-const getMediaFromHex = async (bytes: Uint8Array) => {
-    let image: File | undefined;
-    let video: File | undefined;
-    let mediaType = '';
-
-    const bytesCopy = new Uint8Array(bytes);
-    mediaType = await getMediaTypeFromBuffer(bytesCopy) ?? '';
-
-    const blob = new Blob([bytesCopy], { type: mediaType || 'application/octet-stream' });
-    const file = new File([blob], '', { type: blob.type });
-    const objectUrl = URL.createObjectURL(file);
-
-    if (supportedImageTypes.includes(mediaType)) {
-        const validImage = await isValidImageUrlCheck(objectUrl);
-        if (validImage) {
-            image = file;
-        } else {
-            image = await getErrorLoadingMediaFile();
-            mediaType = 'image/png';
+export type PostMediaPromise = Promise<{ id: string, mediaItems: MediaItem[] }>;
+export const getPostMedia = async (id: string, media: string, mediaType: string | undefined, rpcClient: RpcClient): PostMediaPromise => {
+    const mediaItems = await Promise.all(splitPostMedia(media, mediaType).map(async (item) => {
+        try {
+            const resolved = await getMedia(id, item.media, item.mediaType, rpcClient);
+            return { file: getMediaFile(resolved) ?? await getErrorLoadingMediaFile(), cid: resolved.cid };
+        } catch {
+            // e.g. inline media that isn't base64
+            return { file: await getErrorLoadingMediaFile(), cid: item.media.startsWith('ipfs://') ? item.media.split('ipfs://')[1] : '' };
         }
-    } else if (supportedVideoTypes.includes(mediaType)) {
-        video = file;
-    } else {
-        image = await getErrorLoadingMediaFile();
-        mediaType = 'image/png';
-    }
+    }));
 
-    URL.revokeObjectURL(objectUrl);
-
-    return { image, video, mediaType };
+    return { id, mediaItems };
 };
 
-const getMediaTypeFromBuffer = async (bytes: Uint8Array) => {
+const getMediaFromBytes = async (bytes: Uint8Array, mediaType: string): Promise<MediaFiles> => {
+    const media: MediaFiles = { image: undefined, video: undefined, audio: undefined };
+    const bytesCopy = new Uint8Array(bytes);
+
+    const imageType = await getImageTypeFromBuffer(bytes);
+
+    if (imageType && supportedImageTypes.includes(imageType)) {
+        const file = new File([bytesCopy], '', { type: imageType });
+
+        media.image = await isValidImageFileCheck(file) ? file : await getErrorLoadingMediaFile();
+        return media;
+    }
+
+    const avType = !imageType && getAvMediaType(sniffMediaFormat(bytes), getMediaKind(mediaType) === 'audio');
+
+    if (avType) {
+        media[getMediaKind(avType) === 'video' ? 'video' : 'audio'] = new File([bytesCopy], '', { type: avType });
+        return media;
+    }
+
+    media.image = await getErrorLoadingMediaFile();
+    return media;
+};
+
+const getImageTypeFromBuffer = async (bytes: Uint8Array) => {
     const imageTypeResult = await imageType(bytes);
 
     if (imageTypeResult) {
         return imageTypeResult.mime;
-    } else {
-        const svgString = new TextDecoder().decode(bytes);
-        const isSvgResult = isSvg(svgString);
+    }
 
-        if (isSvgResult) {
-            return 'image/svg+xml';
-        }
+    if (getAvMediaType(sniffMediaFormat(bytes), false)) {
+        return;
+    }
+
+    const svgString = new TextDecoder().decode(bytes);
+    const isSvgResult = isSvg(svgString);
+
+    if (isSvgResult) {
+        return 'image/svg+xml';
     }
 
     return;
@@ -856,7 +524,82 @@ const isValidImageUrlCheck = (url: string, wait = 10000): Promise<boolean> => {
     });
 };
 
-const ERROR_LOADING_MEDIA_FILE_NAME = 'error-loading-media.png';
+const isValidImageFileCheck = async (file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    const validImage = await isValidImageUrlCheck(objectUrl);
+    URL.revokeObjectURL(objectUrl);
+
+    return validImage;
+};
+
+const hasVideoTrackCheck = (file: File, wait = 5000): Promise<boolean | undefined> => {
+    return new Promise((resolve) => {
+        const video = document.createElement('video');
+        const objectUrl = URL.createObjectURL(file);
+
+        const process = (hasVideoTrack: boolean | undefined) => {
+            clearTimeout(timer);
+
+            video.onloadedmetadata = null;
+            video.onerror = null;
+            video.removeAttribute('src');
+            video.load();
+            URL.revokeObjectURL(objectUrl);
+
+            resolve(hasVideoTrack);
+        };
+
+        const timer = setTimeout(() => process(undefined), wait);
+
+        video.onloadedmetadata = () => process(video.videoWidth > 0);
+
+        video.onerror = () => process(undefined);
+
+        video.muted = true;
+        video.preload = 'metadata';
+        video.src = objectUrl;
+    });
+};
+
+export const prepareMediaAttachment = async (file: File, keepBytes: boolean): Promise<{ file: File } | { error: string }> => {
+    const pickedBytes = new Uint8Array(await file.arrayBuffer());
+
+    const imageType = await getImageTypeFromBuffer(pickedBytes);
+    const format = sniffMediaFormat(pickedBytes);
+
+    if (imageType && !supportedImageTypes.includes(imageType)) {
+        return { error: 'Image format not supported. Use JPEG, PNG, GIF, WebP, AVIF or SVG.' };
+    }
+
+    if (!imageType && !getAvMediaType(format, false)) {
+        return { error: 'Media format not supported. Videos can be MP4 or WebM, sounds MP3, M4A, Ogg or WebM.' };
+    }
+
+    const bytes = keepBytes ? pickedBytes : withoutMediaDetails(pickedBytes);
+
+    if (!bytes) {
+        return { error: 'This file cannot be read, so its details (place, camera, date) cannot be removed.' };
+    }
+
+    if (imageType) {
+        const image = new File([bytes], file.name, { type: imageType });
+
+        if (!await isValidImageFileCheck(image)) {
+            return { error: 'This image cannot be read.' };
+        }
+
+        return { file: image };
+    }
+
+    let isAudio = true;
+
+    if (format === 'mp4' || format === 'webm') {
+        const hasVideoTrack = await hasVideoTrackCheck(file);
+        isAudio = hasVideoTrack === undefined ? file.type.startsWith('audio/') : !hasVideoTrack;
+    }
+
+    return { file: new File([bytes], file.name, { type: getAvMediaType(format, isAudio)! }) };
+};
 
 export const getErrorLoadingMediaFile = async () => {
     const response = await fetch(ErrorLoadingMedia);
@@ -866,97 +609,63 @@ export const getErrorLoadingMediaFile = async () => {
     return errorLoadingMediaFile;
 };
 
-export const hasRetryableMediaError = (item?: Pick<Post | Message, 'media' | 'image'>) =>
+export const getMediaFile = (item?: Partial<MediaFiles>) => item?.image ?? item?.video ?? item?.audio;
+
+export const hasRetryableMediaError = (item?: Pick<Message, 'media' | 'image'>) =>
     !!item?.media?.startsWith('ipfs://') && item.image?.name === ERROR_LOADING_MEDIA_FILE_NAME;
 
-export const processTip = async (
-    transaction: EventTransaction,
-    tipsRef: React.RefObject<Record<string, Tip>>,
-    cacheEnabled = true,
-) => {
-    const { txHash, eventArgs, eventArgs2nd, timestamp, contractAddress } = transaction;
+// A post whose text or media hasn't been fetched (or decoded, when inline) yet.
+export const postNeedsContent = (post?: Post) => !!post?.postId && (!!post.payloadPending || (!!post.message && !post.messageResolved) || (!!post.media && !post.mediaResolved));
 
-    if (tipsRef.current[txHash]) {
-        return { continued: 'already-captured' };
-    }
+// Text or media stored on IPFS, fetched when the post is about to show. A post's media can be several, comma-joined.
+export const isPostTextOnIpfs = (post: Post) => !!post.message?.startsWith('ipfs://');
+export const isPostMediaOnIpfs = (post: Post) => !!post.media?.split(',').some((item) => item.startsWith('ipfs://'));
 
-    const { preV9, preV11, postIdPrefix } = getContractEra(timestamp, contractAddress);
+// Shown as loading until fetched: text only when it's on IPFS (inline text reads the same either way), any media. A
+// post whose payload isn't fetched yet shows its text as loading: whether it has media isn't known yet.
+export const isPostTextPending = (post: Post) => !!post.payloadPending || (isPostTextOnIpfs(post) && !post.messageResolved);
+export const isPostMediaPending = (post: Post) => !!post.media && !post.mediaResolved;
 
-    const tipper = eventArgs[0];
+export const getPostMediaItems = (post?: Post): MediaItem[] => post?.mediaItems ?? [];
 
-    const postIdEventArg = preV9 ? eventArgs[1] : eventArgs[2];
+// Media from IPFS that didn't load. Retry fetches all of the post's media again.
+export const hasRetryablePostMediaError = (post?: Post) =>
+    getPostMediaItems(post).some((item) => !!item.cid && item.file.name === ERROR_LOADING_MEDIA_FILE_NAME);
 
-    let postIdRaw;
-    try {
-        postIdRaw = hexToDecimal(postIdEventArg);
-    } catch (error) {
-        return { continued: true };
-    }
+export const getPlaceholderPoster = (address: string): Poster => ({ address, stake: '0', age: 0, pubkey: '', state: 'Undefined', fetchedAt: 0 });
 
-    const postId = prefixContractPostId(postIdRaw, postIdPrefix);
-    const amountEventArg = preV9 ? eventArgs[2] : eventArgs[3];
-    const amount = parseInt(amountEventArg, 16);
-
-    const sentAmountEventArg = preV11 ? eventArgs[3] : eventArgs[4];
-    const sentAmount = parseInt(sentAmountEventArg, 16);
-
-    const burnAmount = sentAmount - amount;
-
-    let tipperDetails_atTimeOfTip;
-    try {
-        tipperDetails_atTimeOfTip = !preV9 ? {
-            stake: eventArgs2nd[1] === '0x' ? 0 : Number(dna2num(parseInt(eventArgs2nd[1], 16)).toFixed(0)),
-            state: identityStateConversion[Number(hexToDecimal(eventArgs2nd[2]))],
-            age: Number(hexToDecimal(eventArgs2nd[3])),
-        } : {
-            stake: NaN,
-            state: 'Unknown',
-            age: NaN,
-        };
-    } catch (error) {
-        return { continued: true };
-    }
-
-    const newTip = {
-        postId,
-        txHash,
-        timestamp,
-        tipper,
-        tipperDetails_atTimeOfTip,
-        amount,
-        burnAmount,
-    };
-
-    if (cacheEnabled) await cacheTip(newTip);
-
-    return { newTip };
-};
-
-const postersPromised: Record<string, boolean> = {};
+const postersInFlight: Record<string, Promise<Poster | undefined>> = {};
 export const getPosterPromise = (
     address: string,
     postersRef: React.RefObject<Record<string, Poster>>,
     useIndexer: boolean,
     rpcClient?: RpcClient,
     indexerApiUrlRef?: React.RefObject<string>,
-    cacheEnabled = true,
+    // Looks the poster up even if it's fresh: a retry.
+    force = false,
 ) => {
+    const inFlight = postersInFlight[address];
+    if (inFlight) return inFlight;
+
     const poster = postersRef.current[address];
-    if (isPosterMissingOrStale(poster) && !postersPromised[address] && (useIndexer || rpcClient)) {
-        postersPromised[address] = true;
-        const posterPromise = (useIndexer ? getPosterWithIndexerApi(indexerApiUrlRef!.current, address, rpcClient) : getPosterWithRpc(rpcClient!, address)) as Promise<Poster>;
-        return posterPromise
-            .then((newPoster) => {
-                postersRef.current = { ...postersRef.current, [address]: newPoster };
-                if (cacheEnabled) cachePoster(newPoster);
+    // Both fetchers read the profile with the RPC client, which App creates after its first render: fetch on a later one.
+    if (rpcClient && (force || isPosterMissingOrStale(poster))) {
+        const posterPromise = ((useIndexer ? getPosterWithIndexerApi(indexerApiUrlRef!.current, address, rpcClient!) : getPosterWithRpc(rpcClient!, address)) as Promise<FetchedPoster | undefined>)
+            .then((fetchedPoster) => {
+                if (!fetchedPoster) return postersRef.current[address];
+                const newPoster = completePoster(fetchedPoster, postersRef.current[address]);
+                postersRef.current[address] = newPoster;
+                cachePoster(newPoster);
                 return newPoster;
             })
-            .finally(() => postersPromised[address] = false);
+            .finally(() => { delete postersInFlight[address]; });
+        postersInFlight[address] = posterPromise;
+        return posterPromise;
     }
     return poster;
 };
 
-export const getPosterWithRpc = async (rpcClient: RpcClient, posterAddress: string, skipStateUpdate?: boolean): Promise<Poster | undefined> => {
+export const getPosterWithRpc = async (rpcClient: RpcClient, posterAddress: string, skipStateUpdate?: boolean) => {
     const { result: getDnaIdentityResult, error: getDnaIdentityError } = await rpcClient('dna_identity', [posterAddress], skipStateUpdate);
 
     if (!skipStateUpdate && getDnaIdentityError) {
@@ -969,32 +678,57 @@ export const getPosterWithRpc = async (rpcClient: RpcClient, posterAddress: stri
 
     const { address, stake, age, pubkey, state } = getDnaIdentityResult;
 
-    const [ robohash1, robohash5, profile ] = await Promise.all([getRobohash(address, '1'), getRobohash(address, '5'), getProfileWithRpc(rpcClient, address)]);
+    const [ robohash1, robohash5, { name, bio, picture } ] = await Promise.all([getRobohash(address, '1'), getRobohash(address, '5'), getProfileWithRpc(rpcClient, address)]);
 
-    return { address, stake, age, pubkey, state, ...profile, robohash1, robohash5, fetchedAt: Date.now() };
+    return { address, stake, age, pubkey, state, name, bio, picture, robohash1, robohash5, fetchedAt: Date.now() };
 };
 
-export const getPoster = getPosterWithRpc;
+export const getPosterWithIndexerApi = async (indexerApiUrl: string, posterAddress: string, rpcClient: RpcClient) => {
+    const getAddressPromise = getAddressWithIndexerApi(indexerApiUrl, posterAddress);
+    const getIdentityPromise = getIdentityWithIndexerApi(indexerApiUrl, posterAddress);
+    const getIdentityAgePromise = getIdentityAgeWithIndexerApi(indexerApiUrl, posterAddress);
 
-export const getPosterWithIndexerApi = async (indexerApiUrl: string, posterAddress: string, rpcClient?: RpcClient): Promise<Poster | undefined> => {
-    const [addressResult, identityResult, ageResult] = await Promise.all([
-        getAddressWithIndexerApi(indexerApiUrl, posterAddress),
-        getIdentityWithIndexerApi(indexerApiUrl, posterAddress),
-        getIdentityAgeWithIndexerApi(indexerApiUrl, posterAddress),
-    ]);
+    const resolvedPromises = await Promise.all([getAddressPromise, getIdentityPromise, getIdentityAgePromise]);
 
-    if (addressResult.error) {
+    // When rate limited, skip the poster, so it is fetched again on its next sighting, rather than looking up all its other
+    // parts for nothing.
+    if (resolvedPromises.some(({ error }) => error instanceof IndexerRateLimitedError)) {
         return;
     }
 
-    const { address, stake } = addressResult.result;
-    const { state } = identityResult.error ? { state: 'Not validated' } : identityResult.result;
-    const age = ageResult.error ? 0 : ageResult.result;
-    const pubkey = await getPubKeyWithIdenaIndexerApi(indexerApiUrl, posterAddress) ?? '';
+    // The indexer answers "no data found" for an address without a transaction yet, as a new account's: it gets a poster
+    // with no stake, as dna_identity gives one. A malformed address gets the same answer, so its format is checked too.
+    // On a failed request, skip the poster so it is fetched again on its next sighting.
+    const addressNotFound = isIndexerNoDataFound(resolvedPromises[0].error) && isValidAddress(posterAddress);
 
-    const [ robohash1, robohash5, profile ] = await Promise.all([getRobohash(address, '1'), getRobohash(address, '5'), rpcClient ? getProfileWithRpc(rpcClient, address) : undefined]);
+    if (addressNotFound) {
+        resolvedPromises[0] = { result: { address: posterAddress, stake: '0' } };
+    } else if (resolvedPromises[0].error) {
+        return;
+    }
 
-    return { address, stake, age, pubkey, state, ...profile, robohash1, robohash5, fetchedAt: Date.now() };
+    // The indexer answers "no data found" for an address that has no identity. Another error leaves the state, or the
+    // age (0 for no identity), unknown: undefined, which keeps what was known before (completePoster).
+    if (resolvedPromises[1].error) {
+        resolvedPromises[1] = { result: { state: isIndexerNoDataFound(resolvedPromises[1].error) ? 'Not validated' : undefined } };
+    }
+
+    if (resolvedPromises[2].error) {
+        resolvedPromises[2] = { result: undefined };
+    }
+
+    const { result: { address: addressRaw, stake } } = resolvedPromises[0];
+    const { result: { state } } = resolvedPromises[1];
+    const { result: age } = resolvedPromises[2];
+
+    const address = addressRaw.toLowerCase();
+
+    // Without a transaction, there's none to read the pubkey from.
+    const pubkey = addressNotFound ? '' : await getPubkeyWithIdenaIndexerApi(indexerApiUrl, posterAddress) ?? '';
+
+    const [ robohash1, robohash5, { name, bio, picture } ] = await Promise.all([getRobohash(address, '1'), getRobohash(address, '5'), getProfileWithRpc(rpcClient, address)]);
+
+    return { address, stake, age, pubkey, state, name, bio, picture, robohash1, robohash5, fetchedAt: Date.now() };
 };
 
 // idena-profile contract (github.com/truongfelix/idena-profile), mainnet. Maps keyed by address: 'a:' name, 'b:' bio,
@@ -1005,65 +739,55 @@ const PROFILE_BIO_MAX_LENGTH = 160;
 const PROFILE_BIO_MAX_LINE_BREAKS = 4;
 const PROFILE_PICTURE_MAX_BYTES = 32 * 1024;
 const PROFILE_PICTURE_MAX_SIDE = 256;
-const PROFILE_LOOKUP_LIMIT = 4;
-let activeProfileLookups = 0;
-const waitingProfileLookups: Array<() => void> = [];
 
-const withProfileLookupSlot = async <T>(read: () => Promise<T>): Promise<T> => {
-    if (activeProfileLookups < PROFILE_LOOKUP_LIMIT) {
-        activeProfileLookups++;
-    } else {
-        await new Promise<void>((resolve) => waitingProfileLookups.push(resolve));
-    }
-
-    try {
-        return await read();
-    } finally {
-        const next = waitingProfileLookups.shift();
-        if (next) next();
-        else activeProfileLookups--;
-    }
-};
-
-// Returns '' when unset ("data is nil") and on a failed read; the poster TTL retries it later.
-export const readProfileMapWithRpc = async (rpcClient: RpcClient, map: string, address: string) => {
+// Returns '' when unset (the node answers "data is nil"), and undefined when the read failed.
+const tryReadProfileMapWithRpc = async (rpcClient: RpcClient, map: string, address: string) => {
     const key = toHexString(new TextEncoder().encode(address.toLowerCase()), true);
-    const { result } = await rpcClient('contract_readMap', [PROFILE_CONTRACT_ADDRESS, map, key, 'string'], true);
+    const { result, error } = await rpcClient('contract_readMap', [PROFILE_CONTRACT_ADDRESS, map, key, 'string'], true);
 
-    return typeof result === 'string' ? result : '';
+    if (typeof result === 'string') return result;
+    return error?.message === 'data is nil' ? '' : undefined;
 };
 
-export const getProfileWithRpc = (rpcClient: RpcClient, address: string) => withProfileLookupSlot(async () => {
-    const [ name, bio, pictureUrl ] = await Promise.all([
-        readProfileMapWithRpc(rpcClient, 'a:', address),
-        readProfileMapWithRpc(rpcClient, 'b:', address),
-        readProfileMapWithRpc(rpcClient, 'p:', address),
-    ]);
-    const picture = await getProfilePictureWithRpc(rpcClient, pictureUrl, address);
+// Returns '' when unset and on a failed read.
+export const readProfileMapWithRpc = async (rpcClient: RpcClient, map: string, address: string) =>
+    (await tryReadProfileMapWithRpc(rpcClient, map, address)) ?? '';
 
-    return { name: PROFILE_NAME_REGEX.test(name) ? name : '', bio: cleanBio(bio), picture };
-});
+// A part that couldn't be read is undefined, so that the poster lookup keeps what it knew before (completePoster).
+export const getProfileWithRpc = async (rpcClient: RpcClient, address: string) => {
+    const [ name, bio, pictureUrl ] = await Promise.all([
+        tryReadProfileMapWithRpc(rpcClient, 'a:', address),
+        tryReadProfileMapWithRpc(rpcClient, 'b:', address),
+        tryReadProfileMapWithRpc(rpcClient, 'p:', address),
+    ]);
+    // A banned account's picture isn't downloaded: null, as for no picture. After the ban, the poster TTL fetches it.
+    const picture = isAddressBanned(address) ? null
+        : pictureUrl === undefined ? undefined
+            : await getProfilePictureWithRpc(rpcClient, pictureUrl, address);
+
+    return {
+        // Tested apart: the regex would accept the string "undefined".
+        name: name === undefined ? undefined : PROFILE_NAME_REGEX.test(name) ? name : '',
+        bio: bio === undefined ? undefined : cleanBio(bio),
+        picture,
+    };
+};
 
 // The idena-profile apps store a still WebP of 256x256 at most 32 KB and refuse to show a larger one. Returns null
-// for no picture, a failed fetch, or one that breaks those rules; the poster TTL retries it later.
-export const getProfilePictureWithRpc = async (rpcClient: RpcClient, pictureUrl: string, address: string) => {
-    if (!/^ipfs:\/\/[a-zA-Z0-9]{10,120}$/.test(pictureUrl)) return null;
+// for no picture or one that breaks those rules, and undefined when it couldn't be fetched: the node answers "timeout
+// while reading data from ipfs" after about 30 s when it can't find the file, which can be passing.
+export const getProfilePictureWithRpc = async (rpcClient: RpcClient, pictureUrl: string, address: string): Promise<File | null | undefined> => {
+    if (!pictureUrl.startsWith('ipfs://')) return null;
 
-    const pictureRpcMethod = readDesktopBootstrap().embeddedMode === 'desktop-onchain'
-        ? 'ipfs_getProfilePicture'
-        : 'ipfs_get';
-    const { result } = await rpcClient(pictureRpcMethod, [pictureUrl.slice('ipfs://'.length)], true);
-    if (typeof result !== 'string' || result.length > 2 + 2 * PROFILE_PICTURE_MAX_BYTES) return null;
+    const { result } = await rpcClient('ipfs_get', [pictureUrl.slice('ipfs://'.length)], true);
+    if (typeof result !== 'string') return undefined;
+    if (result.length > 2 + 2 * PROFILE_PICTURE_MAX_BYTES) return null;
 
-    try {
-        const bytes = hexToUint8Array(result);
-        const size = getStillWebpSize(bytes);
-        if (!size || size.width > PROFILE_PICTURE_MAX_SIDE || size.height > PROFILE_PICTURE_MAX_SIDE) return null;
+    const bytes = hexToUint8Array(result);
+    const size = getStillWebpSize(bytes);
+    if (!size || size.width > PROFILE_PICTURE_MAX_SIDE || size.height > PROFILE_PICTURE_MAX_SIDE) return null;
 
-        return new File([new Uint8Array(bytes)], `picture-${address}`, { type: 'image/webp' });
-    } catch {
-        return null;
-    }
+    return new File([new Uint8Array(bytes)], `picture-${address}`, { type: 'image/webp' });
 };
 
 // Reads a WebP's size from its header without decoding it: a tiny WebP can declare a huge canvas, and decoding that
@@ -1109,280 +833,6 @@ export const getRobohash = async (address: string, setNumber: string) => {
     } catch {
         return undefined;
     }
-};
-
-export const processMessage = async (
-    message: EventTransaction,
-    encryptedPrivateKey: string,
-    password: string,
-    postersAddress: string,
-    messagesRef: React.RefObject<Record<string, Message>>,
-    thisChannelId: string,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    rpcClientRef: React.RefObject<RpcClient | undefined>,
-    postersPromised: string[],
-    findPostsWithRef: React.RefObject<string>,
-    indexerApiUrlRef: React.RefObject<string>,
-    desktopDecryptMessage?: (payload: {
-        txHash: string;
-        messageHash: string;
-        senderCiphertext: string;
-        recipientCiphertext: string;
-        ciphertexts: string[];
-    }) => Promise<{
-        plaintext: string;
-        role: 'sender' | 'recipient' | 'both';
-        ciphertextIndexes?: number[];
-    }>,
-    cacheEnabled = true,
-) => {
-    const { txHash, eventArgs, eventArgs2nd, timestamp } = message;
-
-    if (!eventArgs2nd?.length) {
-        return { continued: true };
-    }
-
-    const sender = eventArgs[0];
-
-    let newMessageId;
-    try {
-        newMessageId = hexToDecimal(eventArgs[1]);
-    } catch (error) {
-        return { continued: true };
-    }
-
-    const messageEventRaw = hex2str(eventArgs[2]);
-
-    if (!messageEventRaw) {
-        return { continued: true };
-    }
-
-    const messageEventHash = hex2str(eventArgs[3]);
-    if (!messageEventHash) {
-        return { continued: true };
-    }
-
-    const encrypted = hex2str(eventArgs[4]);
-    if (encrypted !== 'true') {
-        return { continued: true };
-    }
-
-    const messageEvent = messageEventRaw.split(',');
-
-    if (
-        messageEvent.length < 2 ||
-        messageEvent.length > 16 ||
-        messageEvent.some(ciphertext => !ciphertext)
-    ) {
-        return { continued: true };
-    }
-
-    const iAmSender = sender === postersAddress.toLowerCase();
-    let messageDecoded: string | undefined;
-    let decryptSuccesses: number[] = [];
-
-    if (desktopDecryptMessage) {
-        try {
-            const result = await desktopDecryptMessage({
-                txHash,
-                messageHash: messageEventHash,
-                senderCiphertext: messageEvent[0],
-                recipientCiphertext: messageEvent[1],
-                ciphertexts: messageEvent,
-            });
-
-            messageDecoded = result.plaintext;
-
-            if (
-                Array.isArray(result.ciphertextIndexes) &&
-                result.ciphertextIndexes.length > 0 &&
-                result.ciphertextIndexes.every(index =>
-                    Number.isInteger(index) && index >= 0 && index < messageEvent.length
-                ) &&
-                new Set(result.ciphertextIndexes).size === result.ciphertextIndexes.length
-            ) {
-                decryptSuccesses = [...result.ciphertextIndexes].sort((a, b) => a - b);
-            } else if (messageEvent.length === 2) {
-                decryptSuccesses = result.role === 'both'
-                    ? [0, 1]
-                    : [result.role === 'sender' ? 0 : 1];
-            } else {
-                return { continued: true };
-            }
-        } catch {
-            return { continued: true };
-        }
-    } else {
-        const keyData = new Uint8Array(sha3_256.array(password));
-        const myPrivateKey = await decryptAESGCM(encryptedPrivateKey, keyData);
-        const myPrivateKeyBytes = hexToUint8Array(myPrivateKey);
-
-        for (let index = 0; index < messageEvent.length; index++) {
-            try {
-                // @ts-ignore: Uint8Array.fromBase64 not recognized yet
-                const encryptedMessage = Uint8Array.fromBase64(messageEvent[index]);
-                const decryptedMessage = await decrypt(myPrivateKeyBytes, encryptedMessage);
-                const decodedMessage = new TextDecoder().decode(decryptedMessage);
-
-                if (keccak256(decodedMessage) !== messageEventHash) {
-                    return { continued: true };
-                }
-
-                decryptSuccesses.push(index);
-                if (decryptSuccesses.length > 1 && messageEvent.length > 2) {
-                    return { continued: true };
-                }
-                messageDecoded = decodedMessage;
-            } catch {
-                if (index === 0 && iAmSender) {
-                    return { continued: true };
-                }
-            }
-        }
-    }
-
-    if (!decryptSuccesses.length || !messageDecoded) {
-        return { continued: true };
-    }
-
-    let decodedPayload: unknown;
-    try {
-        decodedPayload = JSON.parse(messageDecoded);
-    } catch {
-        return { continued: true };
-    }
-
-    if (!Array.isArray(decodedPayload)) {
-        return { continued: true };
-    }
-
-    const [ participantsRaw, channelId, inputText, textPassword, replyToMessageId, mediaArray, mediaTypeArray, mediaPassword, tags ] = decodedPayload;
-
-    if (
-        !Array.isArray(participantsRaw) ||
-        !participantsRaw.every((item) => typeof item === 'string') ||
-        typeof channelId !== 'string' ||
-        typeof inputText !== 'string' ||
-        typeof textPassword !== 'string' ||
-        typeof replyToMessageId !== 'string' ||
-        !Array.isArray(mediaArray) ||
-        !Array.isArray(mediaTypeArray) ||
-        typeof mediaPassword !== 'string' ||
-        !Array.isArray(tags)
-    ) {
-        return { continued: true };
-    }
-
-    const media = mediaArray[0] ?? '';
-    const mediaType = mediaTypeArray[0] ?? '';
-
-    const sanitizedInputText = sanitizeStr(inputText);
-
-    if (!sanitizedInputText && !(media && mediaType)) {
-        return { continued: true };
-    }
-
-    if (messagesRef.current[newMessageId]) {
-        return { continued: 'already-captured' };
-    }
-
-    if (channelId !== thisChannelId) {
-        return { continued: true };
-    }
-
-    if (
-        replyToMessageId &&
-        (!/^\d+$/.test(replyToMessageId) || parseInt(replyToMessageId) >= parseInt(newMessageId))
-    ) {
-        return { continued: true };
-    }
-
-    if (replyToMessageId && messagesRef.current[replyToMessageId]?.isLike) {
-        return { continued: true };
-    }
-
-    if (participantsRaw.length !== messageEvent.length) {
-        return { continued: true };
-    }
-
-    if (participantsRaw[0] !== sender) {
-        return { continued: true };
-    }
-
-    if (participantsRaw.length > 2 && new Set(participantsRaw).size !== participantsRaw.length) {
-        return { continued: true };
-    }
-
-    for (let index = 0; index < participantsRaw.length; index++) {
-        const participant = participantsRaw[index];
-
-        if (!isValidLowerCaseAddress(participant)) {
-            return { continued: true };
-        }
-    }
-
-    const selfParticipants = participantsRaw.filter((participant: string) => participant === postersAddress.toLowerCase());
-    if (selfParticipants.length !== decryptSuccesses.length) {
-        return { continued: true };
-    }
-
-    for (let index = 0; index < decryptSuccesses.length; index++) {
-        const jindex = decryptSuccesses[index];
-
-        if (participantsRaw[jindex] !== postersAddress.toLowerCase()) {
-            return { continued: true };
-        }
-    }
-
-    const participants = participantsRaw.map((item: string) => item.toLowerCase()).sort();
-    const conversationKey = keccak256(participants.join('-'));
-
-    let sendersDetails_atTimeOfMessage;
-    try {
-        sendersDetails_atTimeOfMessage = {
-            stake: eventArgs2nd[1] === '0x' ? 0 : Number(dna2num(parseInt(eventArgs2nd[1], 16)).toFixed(0)),
-            state: identityStateConversion[Number(hexToDecimal(eventArgs2nd[2]))],
-            age: Number(hexToDecimal(eventArgs2nd[3])),
-        };
-    } catch (error) {
-        return { continued: true };
-    }
-
-    const isLike = sanitizedInputText === likeEmoji && !!replyToMessageId;
-
-    const newMessage = {
-        timestamp,
-        txHash,
-        messageId: newMessageId,
-        message: sanitizedInputText,
-        messageResolved: false,
-        media,
-        mediaResolved: false,
-        sender,
-        participants,
-        conversationKey,
-        channelId,
-        replyToMessageId,
-        tags,
-        textPassword,
-        mediaPassword,
-        sendersDetails_atTimeOfMessage,
-        isLike,
-        orphaned: false,
-    } as Message;
-
-    if (cacheEnabled && !desktopDecryptMessage) {
-        await cacheMessage(newMessage, postersAddress, encryptedPrivateKey, password);
-    }
-
-    const messagePromise = newMessage.message.startsWith('ipfs://')
-        ? getMessage(newMessage.messageId, newMessage.message, rpcClientRef.current!, newMessage.textPassword)
-        : Promise.resolve({ id: newMessage.messageId, message: newMessage.message });
-    void postersRef;
-    void postersPromised;
-    void findPostsWithRef;
-    void indexerApiUrlRef;
-    return { newMessage, messagePromise };
 };
 
 export const saveReplyPostId = (
@@ -1449,49 +899,6 @@ export const deOrphanReplyPosts = (
     }
 };
 
-export const getBlockHeightFromTxHash = async (txHash: string, rpcClient: RpcClient) => {
-    const { result: getTransactionResult, error: getTransactionError } = await rpcClient('bcn_transaction', [txHash]);
-
-    if (getTransactionError) {
-        throw 'rpc unavailable';
-    }
-
-    const { result: getBlockByHashResult, error: getBlockByHashError } = await rpcClient('bcn_block', [getTransactionResult.blockHash]);
-
-    if (getBlockByHashError) {
-        throw 'rpc unavailable';
-    }
-
-    return getBlockByHashResult.height;
-};
-
-export const copyPostTx = async (
-    postersAddress: string,
-    contractAddress: string,
-    makePostMethod: string,
-    inputPost: string,
-    media: string[],
-    mediaType: string[],
-    replyToPostId: string | null,
-    channelId: string | null,
-    rpcClient: RpcClient,
-) => {
-    const { txAmount, payload } = getMakePostTransactionPayload(makePostMethod, inputPost, replyToPostId, channelId, media, mediaType);
-    const inputPostLength = inputPost.length + JSON.stringify(media).length;
-    const maxFeeResult = await getMaxFee(rpcClient, { from: postersAddress, to: contractAddress, type: transactionType.CallContractTx, amount: txAmount.toNumber(), payload });
-    const { maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
-    const { nonce, epoch } = await getNonceAndEpoch(rpcClient, postersAddress);
-    const txHex = getCallTransaction(contractAddress, txAmount, nonce, epoch, maxFeeDna, payload);
-
-    try {
-        await navigator.clipboard.writeText(txHex);
-        return { success: true };
-    } catch (err) {
-        console.error('Failed to copy: ', err);
-        return { success: false };
-    }
-};
-
 export const submitPost = async (
     postersAddress: string,
     contractAddress: string,
@@ -1501,22 +908,18 @@ export const submitPost = async (
     mediaType: string[],
     replyToPostId: string | null,
     channelId: string | null,
-    makePostsWith: string,
+    signer: TxSigner,
     rpcClient: RpcClient,
-    callbackUrl: string,
-    webAppUrl: string,
 ) => {
     const { txAmount, args, payload } = getMakePostTransactionPayload(makePostMethod, inputPost, replyToPostId, channelId, media, mediaType);
     const inputPostLength = inputPost.length + JSON.stringify(media).length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         makePostMethod,
-        makePostsWith,
+        signer,
         rpcClient,
-        callbackUrl,
-        webAppUrl,
         txAmount,
         args,
         payload,
@@ -1524,155 +927,199 @@ export const submitPost = async (
     );
 };
 
+// amount: in iDNA, as typed. Exactly the tip is sent, in base units.
 export const submitSendTip = async (
     postersAddress: string,
     contractAddress: string,
     sendTipMethod: string,
     postId: string,
     amount: string,
-    makePostsWith: string,
+    signer: TxSigner,
     rpcClient: RpcClient,
-    callbackUrl: string,
-    webAppUrl: string,
-) => {
-    const txAmount = new Decimal(amount);
+): Promise<SentTx> => {
+    const tip = tipToBaseUnits(amount);
+
+    if (!tip) {
+        return { error: 'A tip is more than 0 iDNA, with up to 18 decimal places.' };
+    }
+
+    const txAmount = tip.amount;
     const args = [
         {
             format: contractArgumentFormat.String,
             index: 0,
-            value: JSON.stringify({ postId, tipAmount: amount }),
+            value: JSON.stringify({ postId, tipAmount: tip.baseUnits }),
         }
     ];
     const payload = new CallContractAttachment();
     payload.setArgs(args);
     payload.method = sendTipMethod;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendTipMethod,
-        makePostsWith,
+        signer,
         rpcClient,
-        callbackUrl,
-        webAppUrl,
         txAmount,
         args,
         payload,
     );
-};
-
-export const copyMessageTx = async (
-    postersAddress: string,
-    contractAddress: string,
-    sendMessageMethod: string,
-    inputMessage: string[],
-    inputMessageHash: string,
-    rpcClient: RpcClient,
-) => {
-    const { txAmount, payload } = getSendMessageTransactionPayload(sendMessageMethod, inputMessage, inputMessageHash);
-    const inputMessageLength = JSON.stringify(inputMessage).length + inputMessageHash.length;
-    const maxFeeResult = await getMaxFee(rpcClient, { from: postersAddress, to: contractAddress, type: transactionType.CallContractTx, amount: txAmount.toNumber(), payload });
-    const { maxFeeDna } = calculateMaxFee(maxFeeResult, inputMessageLength);
-    const { nonce, epoch } = await getNonceAndEpoch(rpcClient, postersAddress);
-    const txHex = getCallTransaction(contractAddress, txAmount, nonce, epoch, maxFeeDna, payload);
-
-    try {
-        await navigator.clipboard.writeText(txHex);
-        return { success: true };
-    } catch (err) {
-        console.error('Failed to copy: ', err);
-        return { success: false };
-    }
-};
-
-export const prepareRpcMessageCall = async (
-    postersAddress: string,
-    contractAddress: string,
-    sendMessageMethod: string,
-    inputMessage: string[],
-    inputMessageHash: string,
-    rpcClient: RpcClient,
-) => {
-    const {txAmount, args} = getSendMessageTransactionPayload(sendMessageMethod, inputMessage, inputMessageHash);
-    const call = {
-        from: postersAddress, contract: contractAddress, method: sendMessageMethod,
-        amount: txAmount.toNumber(), args, maxFee: '10',
-    };
-    const response = await rpcClient('contract_estimateCall', [call], true);
-    if (response?.error || response?.result?.success !== true) {
-        throw new Error(response?.error?.message || response?.result?.error || 'The node could not validate the message transaction.');
-    }
-    const {gasCost, txFee} = response.result;
-    if (gasCost == null || txFee == null) throw new Error('The node did not return a message fee estimate.');
-    const cost = new Decimal(gasCost);
-    const fee = new Decimal(txFee);
-    if (!cost.isFinite() || cost.isNegative() || !fee.isFinite() || fee.isNegative()) {
-        throw new Error('The node returned an invalid message fee estimate.');
-    }
-    const maxFee = cost.add(fee).mul('1.2');
-    const feeLimit = 20;
-    if (maxFee.greaterThan(feeLimit)) throw new Error(`The message exceeds the desktop fee limit of ${feeLimit} IDNA.`);
-    return {...call, maxFee: maxFee.toFixed()};
 };
 
 export const submitMessage = async (
     postersAddress: string,
     contractAddress: string,
     sendMessageMethod: string,
-    inputMessage: string[],
-    inputMessageHash: string,
-    makePostsWith: string,
+    content: Uint8Array,
+    signer: TxSigner,
     rpcClient: RpcClient,
-    callbackUrl: string,
-    webAppUrl: string,
 ) => {
-    if (makePostsWith === 'rpc') {
-        const call = await prepareRpcMessageCall(postersAddress, contractAddress, sendMessageMethod, inputMessage, inputMessageHash, rpcClient);
-        const response = await rpcClient('contract_call', [call]);
-        if (response?.error || typeof response?.result !== 'string' || !/^0x[0-9a-f]{64}$/i.test(response.result)) {
-            throw new Error(response?.error?.message || 'The node did not accept the message transaction.');
-        }
-        return response.result as string;
-    }
-    const { txAmount, args, payload } = getSendMessageTransactionPayload(sendMessageMethod, inputMessage, inputMessageHash);
-    const inputMessageLength = JSON.stringify(inputMessage).length + inputMessageHash.length;
+    const { txAmount, args, payload } = getSendMessageTransactionPayload(sendMessageMethod, content);
+    const inputMessageLength = content.length;
 
-    await makeCallTransaction(
+    return makeCallTransaction(
         postersAddress,
         contractAddress,
         sendMessageMethod,
-        makePostsWith,
+        signer,
         rpcClient,
-        callbackUrl,
-        webAppUrl,
         txAmount,
         args,
         payload,
         inputMessageLength,
     );
-
 };
 
-type CallContractArg = {
-    format: ContractArgumentFormatValue;
-    index: number;
-    value: string;
+// A u64 argument as 8 little-endian bytes, in hex: the SDK's uint64 format needs Node's Buffer, which browsers lack.
+export const u64Arg = (index: number, value: string): CallContractArg => {
+    let remaining = BigInt(value);
+    const bytes = new Uint8Array(8);
+
+    for (let byte = 0; byte < 8; byte++) {
+        bytes[byte] = Number(remaining & 0xffn);
+        remaining >>= 8n;
+    }
+
+    return { format: contractArgumentFormat.Hex, index, value: toHexString(bytes, true) };
 };
+
+export const submitLike = async (
+    postersAddress: string,
+    contractAddress: string,
+    method: string,
+    postId: string,
+    signer: TxSigner,
+    rpcClient: RpcClient,
+) => {
+    const args = [u64Arg(0, postId)];
+    const payload = new CallContractAttachment({ method });
+    payload.setArgs(args);
+
+    return makeCallTransaction(postersAddress, contractAddress, method, signer, rpcClient, new Decimal(0), args, payload);
+};
+
+export const submitDeletePost = async (
+    postersAddress: string,
+    contractAddress: string,
+    method: string,
+    postId: string,
+    signer: TxSigner,
+    rpcClient: RpcClient,
+) => {
+    const args = [{ format: contractArgumentFormat.String, index: 0, value: JSON.stringify({ postId }) }];
+    const payload = new CallContractAttachment({ method });
+    payload.setArgs(args);
+
+    return makeCallTransaction(postersAddress, contractAddress, method, signer, rpcClient, new Decimal(0), args, payload);
+};
+
+const toPayloadError = (error: unknown) => error instanceof IndexerRateLimitedError ? 'indexer api rate limited' : 'indexer api unavailable';
+
+// The call's arguments, or undefined when what came back isn't the expected transaction. Throws when the node or
+// indexer can't be reached.
+export const getPayloadWithRpc = async (rpcClient: RpcClient, expected: PayloadExpectation) => {
+    const { result, error } = await rpcClient('bcn_transaction', [expected.txHash]);
+
+    if (error) {
+        throw 'rpc unavailable';
+    }
+
+    return readRpcTxPayload(result, expected);
+};
+
+export const getPayloadWithIndexerApi = async (indexerApiUrl: string, expected: PayloadExpectation) => {
+    const { result, error } = await getRawTxWithIdenaIndexerApi(indexerApiUrl, expected.txHash);
+
+    if (error) {
+        throw toPayloadError(error);
+    }
+
+    return readRawTxPayload(result, expected);
+};
+
+// The indexer's copy, or the node's when the indexer's isn't the transaction: it has served a transaction's call data
+// alone, for a few minutes after it was mined. Undefined when neither checks out, or the node can't be reached.
+export const getPayloadWithIndexerApiOrRpc = async (indexerApiUrl: string, rpcClient: RpcClient | undefined, expected: PayloadExpectation) =>
+    await getPayloadWithIndexerApi(indexerApiUrl, expected)
+        ?? (rpcClient ? await getPayloadWithRpc(rpcClient, expected).catch(() => undefined) : undefined);
+
+// The node's dry run of a contract call: about the fee it takes, and the max fee to send it with, in iDNA (see
+// getMaxFeeFromReceipt). Throws with the contract's or the node's reason.
+export const estimateContractCall = async (rpcClient: RpcClient, params: { from: string, contract: string, method: string, amount: number, args: CallContractArg[] }) => {
+    const { result: receipt, error } = await rpcClient('contract_estimateCall', [params]) as { result?: CallReceipt, error?: { message?: string } };
+
+    if (error || !receipt) {
+        throw new Error(error?.message || 'The node could not estimate the call.');
+    }
+
+    return getMaxFeeFromReceipt(receipt);
+};
+
+// Sends a contract call: signed by your node (logged in with your node), or by this browser with the key you logged in
+// with, sent through the node, or opened in the Idena Web App for you to sign (logged in with your address). An error is
+// why it wasn't sent: the node's dry run refused it, or the node did, or the Web App's tab was blocked.
 export const makeCallTransaction = async (
     from: string,
     to: string,
     method: string,
-    makePostsWith: string,
+    signer: TxSigner,
     rpcClient: RpcClient,
-    callbackUrl: string,
-    webAppUrl: string,
     txAmount: Decimal,
     args: CallContractArg[],
     payload: CallContractAttachment,
     inputPostLength = 0,
-) => {
-    const appUrl = makePostsWith === 'idena-app' ? normalizeWebAppUrl(webAppUrl) : null;
-    if (makePostsWith === 'idena-app' && !appUrl) throw new Error('Invalid Idena Web App URL');
+): Promise<SentTx> => {
+    if (signer.loginMethod === 'rpc') {
+        const amount = txAmount.toNumber();
+        let maxFee: Decimal;
+
+        try {
+            ({ maxFee } = await estimateContractCall(rpcClient, { from, contract: to, method, amount, args }));
+        } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error) };
+        }
+
+        const { result, error } = await rpcClient('contract_call', [
+            {
+                from,
+                contract: to,
+                method,
+                amount,
+                args,
+                maxFee: maxFee.toFixed(),
+            }
+        ]);
+
+        if (error || typeof result !== 'string') {
+            return { error: (error?.message as string | undefined) || 'The node refused the transaction.' };
+        }
+
+        return { txHash: result };
+    }
+
+    // Used only when the node's dry run of the signed call fails, and always for the Web App, which signs it as it is:
+    // the restricted node has no contract_estimateCall, and runs an unsigned call as the zero address.
     const maxFeeResult = await getMaxFee(rpcClient, {
         from,
         to,
@@ -1681,32 +1128,18 @@ export const makeCallTransaction = async (
         payload,
     });
 
-    const { maxFeeDecimal, maxFeeDna } = calculateMaxFee(maxFeeResult, inputPostLength);
-
-    if (makePostsWith === 'rpc') {
-        return await rpcClient('contract_call', [
-            {
-                from,
-                contract: to,
-                method,
-                amount: txAmount.toNumber(),
-                args,
-                maxFee: maxFeeDecimal,
-            }
-        ]);
+    if (new Decimal(maxFeeResult).isZero()) {
+        return { error: 'The node did not answer. Please try again.' };
     }
 
-    if (makePostsWith === 'idena-app') {
-        const { nonce, epoch } = await getNonceAndEpoch(rpcClient, from);
+    const fallbackMaxFee = new Decimal(calculateMaxFee(maxFeeResult, inputPostLength).maxFeeDecimal);
+    const fields = { type: transactionType.CallContractTx, to, amount: txAmount, payload: payload.toBytes() };
 
-        const txHex = getCallTransaction(to, txAmount, nonce, epoch, maxFeeDna, payload);
-
-        const dnaLink = new URL(`${appUrl}/dna/raw`);
-        dnaLink.searchParams.set('tx', txHex);
-        dnaLink.searchParams.set('callback_format', 'html');
-        dnaLink.searchParams.set('callback_url', `${callbackUrl}?method=${method}`);
-        window.open(dnaLink.toString(), '_blank', 'noopener');
+    if (signer.loginMethod === 'address') {
+        return sendViaIdenaApp(rpcClient, from, signer.webAppUrl, fields, fallbackMaxFee);
     }
+
+    return sendSignedCall(rpcClient, from, signer.unlockKey, fields, fallbackMaxFee);
 };
 
 export const getNonceAndEpoch = async (rpcClient: RpcClient, address: string) => {
@@ -1733,12 +1166,6 @@ export const storeFileToIpfs = async (rpcClient: RpcClient, bytes: Uint8Array, a
     if (!storeToIpfsResult) return;
 
     return `ipfs://${cid}`;
-};
-
-export const getPostIdFromChannelId = (timestamp: number, channelId: string, discussPrefix: string, contractAddress?: string) => {
-    const { postIdPrefix } = getContractEra(timestamp, contractAddress);
-    const discussionPostIdRaw = channelId.split(discussPrefix)[1];
-    return prefixContractPostId(discussionPostIdRaw, postIdPrefix);
 };
 
 export const getNewPostLatestActivity = (
@@ -1790,67 +1217,67 @@ export const getNewPostLatestActivity = (
 export const resolveNewTextForPosts = async (
     textPromises: MessagePromise[],
     postsRef: React.RefObject<Record<string, Post>>,
-    cacheEnabled = true,
 ) => {
     const texts = await Promise.all(textPromises);
     for (let index = 0; index < texts.length; index++) {
         const { id, ...messagesPropsWithoutId } = texts[index];
         const updatedPost = { ...postsRef!.current[id], ...messagesPropsWithoutId, messageResolved: true };
-        if (cacheEnabled) await cachePost(updatedPost as Post);
-        postsRef!.current = { ...postsRef!.current, [id]: updatedPost };
+        await cachePost(updatedPost as Post);
+        postsRef!.current[id] = updatedPost;
     }
 };
 
 export const resolveNewTextForMessages = async (
     textPromises: MessagePromise[],
     postersAddress: string,
-    encryptedPrivateKey: string,
-    password: string,
+    unlockKey: UnlockKey | undefined,
     messagesRef: React.RefObject<Record<string, Message>>,
-    cacheEnabled = true,
 ) => {
     const texts = await Promise.all(textPromises);
     for (let index = 0; index < texts.length; index++) {
         const { id, ...messagesPropsWithoutId } = texts[index];
+        // Dropped meanwhile (a like of a like, see deOrphanReplyPosts): not brought back as a record holding only its text.
+        if (!messagesRef!.current[id]) continue;
         const updatedMessage = { ...messagesRef!.current[id], ...messagesPropsWithoutId, messageResolved: true };
-        if (cacheEnabled) await cacheMessage(updatedMessage, postersAddress, encryptedPrivateKey, password);
-        messagesRef!.current = { ...messagesRef!.current, [id]: updatedMessage };
+        await cacheAnyMessage(updatedMessage, postersAddress, unlockKey);
+        messagesRef!.current[id] = updatedMessage;
     }
 };
 
 export const resolveNewMediaForPosts = async (
-    mediaPromises: MediaPromise[],
+    mediaPromises: PostMediaPromise[],
     postsRef: React.RefObject<Record<string, Post>>,
-    cacheEnabled = true,
 ) => {
     const media = await Promise.all(mediaPromises);
     for (let index = 0; index < media.length; index++) {
-        const { id, ...messagesPropsWithoutId } = media[index];
-        const updatedPost = { ...postsRef!.current[id], ...messagesPropsWithoutId, mediaResolved: true };
-        if (cacheEnabled) await cachePost(updatedPost as Post);
-        postsRef!.current = { ...postsRef!.current, [id]: updatedPost };
+        const { id, mediaItems } = media[index];
+        const updatedPost: Post = { ...postsRef!.current[id], mediaItems, mediaResolved: true };
+        await cachePost(updatedPost);
+        postsRef!.current[id] = updatedPost;
     }
 };
 
 export const resolveNewMediaForMessages = async (
     mediaPromises: MediaPromise[],
     postersAddress: string,
-    encryptedPrivateKey: string,
-    password: string,
+    unlockKey: UnlockKey | undefined,
     messagesRef: React.RefObject<Record<string, Message>>,
-    cacheEnabled = true,
 ) => {
-    const media = await Promise.all(mediaPromises);
+    // One message's media failing must not throw: the scan step would then leave all its messages out of their conversations.
+    const settledMedia = await Promise.allSettled(mediaPromises);
+    const media = settledMedia.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
     for (let index = 0; index < media.length; index++) {
         const { id, ...messagesPropsWithoutId } = media[index];
+        // Dropped meanwhile (a like of a like, see deOrphanReplyPosts): not brought back as a record holding only its media.
+        if (!messagesRef!.current[id]) continue;
         const updatedMessage = { ...messagesRef!.current[id], ...messagesPropsWithoutId, mediaResolved: true };
-        if (cacheEnabled) await cacheMessage(updatedMessage, postersAddress, encryptedPrivateKey, password);
-        messagesRef!.current = { ...messagesRef!.current, [id]: updatedMessage };
+        await cacheAnyMessage(updatedMessage, postersAddress, unlockKey);
+        messagesRef!.current[id] = updatedMessage;
     }
 };
 
-export const getPubKeyWithIdenaIndexerApi = async (indexerApiUrl: string, address: string) => {
-    let pubKey = '';
+export const getPubkeyWithIdenaIndexerApi = async (indexerApiUrl: string, address: string) => {
+    let pubkey = '';
     const limit = 100;
     let continuationToken = '';
     let txHash;
@@ -1879,18 +1306,47 @@ export const getPubKeyWithIdenaIndexerApi = async (indexerApiUrl: string, addres
 
         if (!getRawTxError && getRawTxResult) {
             try {
-                pubKey = extractSenderInfoFromRawTx(getRawTxResult).pubKey ?? '';
+                pubkey = extractSenderInfoFromRawTx(getRawTxResult).pubkey ?? '';
             } catch (error) {
                 // do nothing
             }
         }
     }
 
-    return pubKey;
+    return pubkey;
 };
 
-export const getPubKeyWithRpc = async (rpcClient: RpcClient, address: string) => {
-    let pubKey = '';
+// The public key that signed a transaction, from the body of its block (kept on IPFS), when it's address's key.
+const getSenderPubkeyWithRpc = async (rpcClient: RpcClient, address: string, txHash: string, blockHash: string) => {
+    const { result: block, error } = await rpcClient('bcn_block', [blockHash], true);
+    if (error || !block?.ipfsCid || !Array.isArray(block.transactions)) return '';
+
+    const txIndex = block.transactions.findIndex((hash: string) => hash.toLowerCase() === txHash.toLowerCase());
+    if (txIndex === -1) return '';
+
+    const { result: blockBodyData } = await rpcClient('ipfs_get', [block.ipfsCid], true);
+    if (typeof blockBodyData !== 'string') return '';
+
+    try {
+        const transaction = decodeBlockBodyTransactions(blockBodyData)[txIndex];
+        const pubkey = transaction ? extractSenderInfoFromRawTx(transaction.toHex()).pubkey : '';
+        return pubkey && publicKeyToAddress(pubkey).toLowerCase() === address.toLowerCase() ? pubkey : '';
+    } catch {
+        return '';
+    }
+};
+
+// An account's public key, from a transaction it sent: sentTxHash, one the app has seen, or else one the node lists
+// for it. The default node (restricted.idena.io) doesn't list an account's transactions.
+export const getPubkeyWithRpc = async (rpcClient: RpcClient, address: string, sentTxHash?: string) => {
+    if (sentTxHash) {
+        const { result: sentTx } = await rpcClient('bcn_transaction', [sentTxHash], true);
+        const pubkey = typeof sentTx?.from === 'string' && sentTx.from.toLowerCase() === address.toLowerCase() && typeof sentTx.blockHash === 'string'
+            ? await getSenderPubkeyWithRpc(rpcClient, address, sentTxHash, sentTx.blockHash)
+            : '';
+        if (pubkey) return pubkey;
+    }
+
     const count = 100;
     let token;
     let txHash;
@@ -1899,7 +1355,7 @@ export const getPubKeyWithRpc = async (rpcClient: RpcClient, address: string) =>
     outerLoop: do {
         const { result: getTransactionsResult, error: getTransactionsError } = await rpcClient('bcn_transactions', [{ address, count, ...(token && { token }) }], true);
 
-        if (!getTransactionsError && getTransactionsResult.transactions?.length) {
+        if (!getTransactionsError && getTransactionsResult?.transactions?.length) {
             for (let index = 0; index < getTransactionsResult.transactions.length; index++) {
                 const tx = getTransactionsResult.transactions[index];
                 if (tx.from.toLowerCase() === address.toLowerCase()) {
@@ -1916,84 +1372,49 @@ export const getPubKeyWithRpc = async (rpcClient: RpcClient, address: string) =>
 
     } while (token);
 
-    let ipfsCid;
-    let txIndex;
-    let blockBodyData;
-
-    if (txHash && blockHash) {
-        const { result: getBlockResult, error: getBlockError } = await rpcClient('bcn_block', [blockHash], true);
-
-        if (!getBlockError && getBlockResult) {
-            ipfsCid = getBlockResult.ipfsCid;
-            txIndex = getBlockResult.transactions.findIndex((item: string) => item === txHash);
-        }
-
-        if (ipfsCid && txIndex > -1) {
-            ({ result: blockBodyData } = await rpcClient('ipfs_get', [ipfsCid], true));
-        }
-
-        if (blockBodyData) {
-            const transaction = decodeBlockBodyTransactions(blockBodyData)[txIndex];
-            const senderInfo = transaction ? extractSenderInfoFromRawTx(transaction.toHex()) : undefined;
-            pubKey = senderInfo?.pubKey ?? '';
-        }
-    }
-
-    return pubKey;
+    return txHash && blockHash ? getSenderPubkeyWithRpc(rpcClient, address, txHash, blockHash) : '';
 };
 
-// Keep the v12.4 public API spelling while preserving compatibility with the
-// existing IdenaAI callers that use the historical PubKey form.
-export const getPubkeyWithIdenaIndexerApi = getPubKeyWithIdenaIndexerApi;
-export const getPubkeyWithRpc = getPubKeyWithRpc;
-export const encryptRecipientsMessage = async (
+export const buildMessageContent = async (
+    kind: MessageKind,
     postersAddress: string,
     recipients: string[],
-    inputText: string,
-    textPassword: string,
-    media: string[],
-    mediaType: string[],
-    mediaPassword: string,
-    encryptedPrivateKey: string,
-    password: string,
+    body: MessageBody,
+    unlockKey: UnlockKey,
     postersRef: React.RefObject<Record<string, Poster>>,
-    replyToMessageId?: string,
+    senderPubkey?: string,
 ) => {
-    // [participants, channelId, message, textPassword (AES-GCM encryption), replyToMessageId, media, mediaType, mediaPassword (AES-GCM encryption), tags]
-    const rawMessage = JSON.stringify([[postersAddress.toLowerCase(), ...recipients], '', inputText, textPassword, replyToMessageId ?? '', media, mediaType, mediaPassword, []]);
-    const rawMessageHash = keccak256(rawMessage);
+    const sender = postersAddress.toLowerCase();
 
-    const { encryptedMessage, encodedMessage } = await encryptTextWithPrivateKey(rawMessage, encryptedPrivateKey, password);
-
-    const message = [encryptedMessage];
-
-    for (let index = 0; index < recipients.length; index++) {
-        const recipient = recipients[index];
-        const recipientDetails = postersRef.current[recipient];
-
-        const recipientEncryptedMessage = await encrypt(hexToUint8Array(recipientDetails.pubkey), encodedMessage);
-        // @ts-ignore: Uint8Array.toBase64 not recognized yet
-        const recipientSerializedEncryptedMessage = recipientEncryptedMessage.toBase64();
-
-        message.push(recipientSerializedEncryptedMessage);
+    if (kind === 'public') {
+        return encodePublicMessage([sender, ...recipients], body);
     }
 
-    return { message, rawMessageHash };
+    const pubkey = senderPubkey || extractPubkeyAddressFromPrivateKey(await unlockKey()).pubkey;
+    const recipientKeys = recipients.map((recipient) => {
+        const recipientPubkey = postersRef.current[recipient]?.pubkey;
+
+        if (!recipientPubkey) {
+            throw new Error(`No public key for ${recipient}.`);
+        }
+
+        return { address: recipient, pubkey: recipientPubkey };
+    });
+
+    return encodePrivateMessage(kind, [{ address: sender, pubkey }, ...recipientKeys], body);
 };
 
-export const encryptTextWithPrivateKey = async (text: string, encryptedPrivateKey: string, password: string) => {
+export const encryptTextWithPrivateKey = async (text: string, unlockKey: UnlockKey) => {
     const encodedMessage = new TextEncoder().encode(text);
-    const keyData = new Uint8Array(sha3_256.array(password));
-    const myPrivateKey = await decryptAESGCM(encryptedPrivateKey, keyData);
-    const { pubKey: myPubkey } = extractPubKeyAddressFromPrivateKey(myPrivateKey);
+    const myPrivateKey = await unlockKey();
+    const { pubkey: myPubkey } = extractPubkeyAddressFromPrivateKey(myPrivateKey);
     const myEncryptedMessage = await encrypt(hexToUint8Array(myPubkey), encodedMessage);
     // @ts-ignore: Uint8Array.toBase64 not recognized yet
     return { encryptedMessage: myEncryptedMessage.toBase64(), encodedMessage };
 };
 
-export const decryptTextWithPrivateKey = async (text: string, encryptedPrivateKey: string, password: string) => {
-    const keyData = new Uint8Array(sha3_256.array(password));
-    const myPrivateKey = await decryptAESGCM(encryptedPrivateKey, keyData);
+export const decryptTextWithPrivateKey = async (text: string, unlockKey: UnlockKey) => {
+    const myPrivateKey = await unlockKey();
     const myPrivateKeyBytes = hexToUint8Array(myPrivateKey);
     // @ts-ignore: Uint8Array.fromBase64 not recognized yet
     const encryptedMessage = Uint8Array.fromBase64(text);

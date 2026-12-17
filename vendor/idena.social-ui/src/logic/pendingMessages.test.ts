@@ -3,19 +3,17 @@ import {sendPendingMessage, stageMessageFile, type PreparedMessage} from './pend
 import type {RpcClient} from './asyncUtils';
 
 const from = '0x0000000000000000000000000000000000000001';
-const contract = '0x840e092e31e9656fF15E541505039ed77585338E';
+const contract = '0x4f6b6EcC66d23Ae91ff8074A56E840E9623e5CE6';
 const cid1 = `Qm${'a'.repeat(44)}`;
 const cid2 = `Qm${'b'.repeat(44)}`;
 const storeTx1 = `0x${'11'.repeat(32)}`;
 const storeTx2 = `0x${'22'.repeat(32)}`;
 const messageTx = `0x${'33'.repeat(32)}`;
-const message = ['c2VuZGVy', 'cmVjaXBpZW50'];
-const messageHash = '44'.repeat(32);
+const contentHex = '0x0101aabb';
 const estimate = {result: {success: true, gasCost: '3.93125', txFee: '0.449038461538246'}};
 
 const prepared = (cids: string[] = []): PreparedMessage => ({
-    message,
-    messageHash,
+    contentHex,
     uploads: cids.map(cid => ({cid})),
 });
 
@@ -106,7 +104,7 @@ describe('pending desktop messages', () => {
 
         await expect(sendPendingMessage(makeOptions('preflight', storage, rpcClient, prepare))).rejects.toThrow('message reverted');
         expect(rpcClient.mock.calls.map(([method]) => method)).toEqual(['ipfs_add', 'contract_estimateCall']);
-        expect(saved(values, 'preflight')).toMatchObject({message, messageHash, uploads: [{cid: cid1}]});
+        expect(saved(values, 'preflight')).toMatchObject({contentHex, uploads: [{cid: cid1}]});
     });
 
     it('keeps paid storage and ciphertexts after an explicit call rejection for a fresh-wrapper retry', async () => {
@@ -127,7 +125,7 @@ describe('pending desktop messages', () => {
 
         await expect(sendPendingMessage(makeOptions(key, memoryStorage(values), rpcClient, prepare))).rejects.toThrow('contract rejected');
         expect(saved(values, key)).toMatchObject({
-            message, messageHash, submitting: false,
+            contentHex, submitting: false,
             uploads: [{cid: cid1, txHash: storeTx1, submitting: false}],
         });
 
@@ -135,7 +133,7 @@ describe('pending desktop messages', () => {
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(rpcClient.mock.calls.filter(([method]) => method === 'dna_storeToIpfs')).toHaveLength(1);
         expect(rpcClient.mock.calls.filter(([method]) => method === 'contract_call')
-            .map(([, params]) => JSON.parse(params[0].args[0].value).message)).toEqual([message, message]);
+            .map(([, params]) => params[0].args[1].value)).toEqual([contentHex, contentHex]);
         expect(saved(values, key)).toMatchObject({txHash: messageTx, submitting: false});
     });
 
@@ -237,4 +235,13 @@ describe('pending desktop messages', () => {
             .rejects.toThrow('Could not save the pending message');
         expect(rpcClient).not.toHaveBeenCalled();
     });
+});
+
+// An old pending record is never reinterpreted as a v7 send after the update.
+it('rejects pre-v7 pending records without making RPC calls', async () => {
+    const values = new Map([['legacy', JSON.stringify({version: 1, message: ['YQ==', 'Yg=='], messageHash: '44'.repeat(32), uploads: []})]]);
+    const rpcClient = vi.fn(async (method: string) => defaultResponse(method));
+    await expect(sendPendingMessage(makeOptions('legacy', memoryStorage(values), rpcClient, async () => prepared())))
+        .rejects.toThrow('saved pending message is invalid');
+    expect(rpcClient).not.toHaveBeenCalled();
 });

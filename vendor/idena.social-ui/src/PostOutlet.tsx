@@ -1,43 +1,13 @@
-import { useLocation, useNavigate, useOutletContext, useParams } from "react-router";
-import type { Post, Poster, PostTips } from "./logic/asyncUtils";
+import { useLocation, useNavigate, useParams } from "react-router";
+import { useAppContext } from "./AppContext";
 import PostComponent from "./components/PostComponent";
 import PageHeaderComponent from "./components/PageHeaderComponent";
 import LdsSpinnerComponent from "./components/LdsSpinnerComponent";
-import { type BrowserStateHistorySettings, type MouseEventLocal, type PostMediaAttachment } from "./App.exports";
+import { createPostDisplayResolverFromRefs, isSpotlightShown } from "./logic/postDisplay";
+import { getSpotlightPostDetails } from "./logic/utils";
 
-type PostOutletProps = {
-    latestPosts: string[],
-    latestActivity: string[],
-    postsRef: React.RefObject<Record<string, Post>>,
-    postersRef: React.RefObject<Record<string, Poster>>,
-    replyPostsTreeRef: React.RefObject<Record<string, string>>,
-    deOrphanedReplyPostsTreeRef: React.RefObject<Record<string, string>>,
-    discussPrefix: string,
-    SET_NEW_POSTS_ADDED_DELAY: number,
-    inputPostDisabled: boolean,
-    submitting: boolean,
-    copyPostTxHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submitPostHandler: (location: string, replyToPostId?: string | undefined, channelId?: string | undefined, storeTextIpfs?: boolean | undefined, storeMediaIpfs?: boolean | undefined) => Promise<void>,
-    submitLikeHandler: (emoji: string, location: string, replyToPostId?: string | undefined, channelId?: string | undefined) => Promise<void>,
-    submittingPost: string,
-    submittingLike: string,
-    submittingTip: string,
-    browserStateHistoryRef: React.RefObject<Record<string, BrowserStateHistorySettings>>,
-    setBrowserStateHistorySettings: (pageDomSetting: Partial<BrowserStateHistorySettings>, rerender?: boolean) => void,
-    handleOpenLikesModal: (e: MouseEventLocal, likePosts: Post[]) => void,
-    handleOpenTipsModal: (e: MouseEventLocal, likePosts: string[]) => void,
-    handleOpenSendTipModal: (e: MouseEventLocal, location: string, tipToPost: Post) => void,
-    handleOpenAddMediaModal: (e: MouseEventLocal, location: string, source: string) => void,
-    handleOpenRpcMakePostModal: (e: MouseEventLocal, location: string, replyToPostId?: string, channelId?: string) => void,
-    handleExpandImageModal: (e: MouseEventLocal, image: File, cid?: string) => void,
-    retryPostMediaHandler: (id: string) => Promise<boolean>,
-    postTipsRef: React.RefObject<Record<string, PostTips>>,
-    postMediaAttachmentsRef: React.RefObject<Record<string, PostMediaAttachment | undefined>>,
-    makePostsWith: string,
-    activeContractAddress: string,
-    noMorePastBlocks: boolean,
-};
-
+// A post's, reply's or comment's own page. A post shows in full with its replies; a reply or comment shows spotlighted
+// under its post, as in Notifications.
 function PostOutlet() {
     const { postId } = useParams();
     const navigate = useNavigate();
@@ -45,34 +15,10 @@ function PostOutlet() {
 
     const {
         postsRef,
-        postersRef,
         replyPostsTreeRef,
         deOrphanedReplyPostsTreeRef,
-        discussPrefix,
-        submittingPost,
-        submittingLike,
-        submittingTip,
-        SET_NEW_POSTS_ADDED_DELAY,
-        inputPostDisabled,
-        submitting,
-        copyPostTxHandler,
-        submitPostHandler,
-        submitLikeHandler,
-        browserStateHistoryRef,
-        setBrowserStateHistorySettings,
-        handleOpenLikesModal,
-        handleOpenTipsModal,
-        handleOpenSendTipModal,
-        handleOpenAddMediaModal,
-        handleOpenRpcMakePostModal,
-        handleExpandImageModal,
-        retryPostMediaHandler,
-        postTipsRef,
-        postMediaAttachmentsRef,
-        makePostsWith,
-        activeContractAddress,
         noMorePastBlocks,
-    } = useOutletContext() as PostOutletProps;
+    } = useAppContext();
 
     const handleGoBack = () => {
         navigate(-1);
@@ -81,49 +27,58 @@ function PostOutlet() {
     const spotlightReplyPostId = location.state?.spotlightReplyPostId;
     const spotlightDiscussionPostId = location.state?.spotlightDiscussionPostId;
 
-    const post = postsRef.current[postId!];
+    // postsRef also holds 'discuss:' bookkeeping entries: only real posts count. A like's page shows what it likes.
+    const urlPost = postsRef.current[postId!]?.postId ? postsRef.current[postId!] : undefined;
+    const post = urlPost?.isLike ? postsRef.current[urlPost.replyToPostId] : urlPost;
+    const resolveDisplay = createPostDisplayResolverFromRefs(postsRef, replyPostsTreeRef, deOrphanedReplyPostsTreeRef);
 
     const postUnavailable = noMorePastBlocks ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post couldn't be found.</p> : <>
         <LdsSpinnerComponent />
         <p className="px-8 pb-6 text-center text-[15px] text-ink-muted">This post hasn't loaded yet. It will appear here once its block has been scanned. Use “Scan more past blocks” below to search further back.</p>
     </>;
 
+    const renderPost = () => {
+        if (!post) return postUnavailable;
+
+        if (post.postLevel === 'Post') {
+            return resolveDisplay(post.postId) === 'removed' ? <p className="px-8 py-6 text-center text-[15px] text-ink-muted">This post isn't available.</p> : <PostComponent
+                key={post.postId}
+                uniqueKey={post.postId}
+                postId={post.postId}
+                isPostOutlet={true}
+                spotlightReplyPostId={spotlightReplyPostId}
+                spotlightDiscussionPostId={spotlightDiscussionPostId}
+            />;
+        }
+
+        if (!isSpotlightShown(resolveDisplay, post, postsRef)) {
+            return <p className="px-8 py-6 text-center text-[15px] text-ink-muted">{`This ${post.postLevel.toLowerCase()} isn't available.`}</p>;
+        }
+
+        const {
+            replyPostId,
+            discussionPostId,
+            postItemKey,
+            parentPost,
+        } = getSpotlightPostDetails(post, postsRef);
+
+        // A reply or comment can load before its post.
+        if (!parentPost) return postUnavailable;
+
+        // Keyed, so moving between pages mounts it afresh: the spotlighted comment is scrolled to on mount.
+        return <PostComponent
+            key={postItemKey}
+            uniqueKey={postItemKey}
+            postId={parentPost.postId}
+            isSpotlightOutlet={true}
+            spotlightReplyPostId={replyPostId}
+            spotlightDiscussionPostId={discussionPostId}
+        />;
+    };
+
     return (<>
-        <PageHeaderComponent title="Post" onBack={handleGoBack} />
-        {post ? <PostComponent
-            uniqueKey={postId!}
-            postId={postId!}
-            postsRef={postsRef}
-            postersRef={postersRef}
-            replyPostsTreeRef={replyPostsTreeRef}
-            deOrphanedReplyPostsTreeRef={deOrphanedReplyPostsTreeRef}
-            discussPrefix={discussPrefix}
-            SET_NEW_POSTS_ADDED_DELAY={SET_NEW_POSTS_ADDED_DELAY}
-            inputPostDisabled={inputPostDisabled}
-            submitting={submitting}
-            copyPostTxHandler={copyPostTxHandler}
-            submitPostHandler={submitPostHandler}
-            submitLikeHandler={submitLikeHandler}
-            submittingPost={submittingPost}
-            submittingLike={submittingLike}
-            submittingTip={submittingTip}
-            browserStateHistoryRef={browserStateHistoryRef}
-            setBrowserStateHistorySettings={setBrowserStateHistorySettings}
-            handleOpenLikesModal={handleOpenLikesModal}
-            handleOpenTipsModal={handleOpenTipsModal}
-            handleOpenSendTipModal={handleOpenSendTipModal}
-            handleOpenAddMediaModal={handleOpenAddMediaModal}
-            handleOpenRpcMakePostModal={handleOpenRpcMakePostModal}
-            handleExpandImageModal={handleExpandImageModal}
-            retryPostMediaHandler={retryPostMediaHandler}
-            postTipsRef={postTipsRef}
-            postMediaAttachmentsRef={postMediaAttachmentsRef}
-            makePostsWith={makePostsWith}
-            activeContractAddress={activeContractAddress}
-            isPostOutlet={true}
-            spotlightReplyPostId={spotlightReplyPostId}
-            spotlightDiscussionPostId={spotlightDiscussionPostId}
-        /> : postUnavailable}
+        <PageHeaderComponent title={post?.postLevel ?? 'Post'} onBack={handleGoBack} />
+        {renderPost()}
     </>);
 }
 
