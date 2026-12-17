@@ -5,3 +5,6 @@ vendor
 renderer/public/idena-social
 **/shared/models/proto/**
 test/e2e
+
+# Generated from the pinned Idena Social source by build:social.
+main/idena-social-v7-bundle.js
