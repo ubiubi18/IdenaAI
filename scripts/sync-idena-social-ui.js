@@ -2,7 +2,7 @@
 
 const fs = require('fs')
 const path = require('path')
-const {buildSync} = require('../vendor/idena.social-ui/node_modules/esbuild')
+const {createRequire} = require('module')
 
 const rootDir = path.resolve(__dirname, '..')
 const sourceDir = path.join(rootDir, 'vendor', 'idena.social-ui', 'dist')
@@ -35,6 +35,10 @@ copyRecursive(sourceDir, targetDir)
 
 // Package the same pinned message format for main-process decryption. Keep the
 // identity key out of the embedded browser and avoid a second crypto protocol.
+const requireFromSocial = createRequire(
+  path.join(sourceDir, '..', 'package.json')
+)
+const {buildSync} = requireFromSocial('esbuild')
 buildSync({
   entryPoints: [path.join(rootDir, 'main', 'idena-social-v7-entry.js')],
   outfile: path.join(rootDir, 'main', 'idena-social-v7-bundle.js'),
